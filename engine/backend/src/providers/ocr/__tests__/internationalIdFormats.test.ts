@@ -100,6 +100,46 @@ describe('International ID Format Registry', () => {
     });
   });
 
+  describe('KE (Kenya)', () => {
+    it('registers national_id and passport', () => {
+      expect(getCountryFormat('KE', 'national_id')).not.toBeNull();
+      expect(getCountryFormat('ke', 'passport')).not.toBeNull();
+      expect(getCountryFormat('KE', 'drivers_license')).toBeNull();
+    });
+
+    it('uses DMY dates; MRZ only on the passport', () => {
+      expect(getCountryFormat('KE', 'national_id')!.date_format).toBe('DMY');
+      expect(getCountryFormat('KE', 'national_id')!.has_mrz).toBe(false);
+      expect(getCountryFormat('KE', 'passport')!.has_mrz).toBe(true);
+    });
+
+    it('validates 7-9 digit national ID numbers', () => {
+      expect(validateIdNumber('KE', 'national_id', '12345678')).toBe(true);
+      expect(validateIdNumber('KE', 'national_id', '1234567')).toBe(true);
+      expect(validateIdNumber('KE', 'national_id', '123456')).toBe(false);
+      expect(validateIdNumber('KE', 'national_id', '12345A78')).toBe(false);
+    });
+
+    it('validates passport numbers', () => {
+      expect(validateIdNumber('KE', 'passport', 'A1234567')).toBe(true);
+      expect(validateIdNumber('KE', 'passport', '12345678')).toBe(false);
+    });
+
+    it('id_number labels match ID NUMBER but not SERIAL NUMBER', () => {
+      const labels = getCountryFormat('KE', 'national_id')!.field_labels.id_number;
+      expect(labels.some(r => r.test('ID NUMBER'))).toBe(true);
+      expect(labels.some(r => r.test('ID NO: 12345678'))).toBe(true);
+      expect(labels.some(r => r.test('SERIAL NUMBER'))).toBe(false);
+    });
+
+    it('expiry labels do not match DATE OF ISSUE; DOB does not match DISTRICT OF BIRTH', () => {
+      const f = getCountryFormat('KE', 'national_id')!.field_labels;
+      expect(f.expiry_date.some(r => r.test('DATE OF ISSUE'))).toBe(false);
+      expect(f.date_of_birth.some(r => r.test('DISTRICT OF BIRTH'))).toBe(false);
+      expect(f.date_of_birth.some(r => r.test('DATE OF BIRTH'))).toBe(true);
+    });
+  });
+
   // French 2021 CNI reading adopted from the Preuvid fork (MIT).
   describe('FR national_id (2021 CNI)', () => {
     const fr = getCountryFormat('FR', 'national_id');

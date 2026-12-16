@@ -587,6 +587,46 @@ export const INTERNATIONAL_ID_FORMATS: Record<string, CountryIdFormat> = {
     ],
   },
 
+  // -- Africa -----------------------------------------------------
+  // Kenya (Tambua eKYC addition).
+  // UNVERIFIED against live cards: layouts below follow the legacy laminated
+  // national ID (FULL NAMES / ID NUMBER / SERIAL NUMBER / DISTRICT OF BIRTH /
+  // PLACE OF ISSUE / DATE OF ISSUE, dd.mm.yyyy) and the ICAO passport. Re-check
+  // against real specimens, especially the newer Maisha card, before production.
+  KE: {
+    country: 'KE',
+    document_types: [
+      {
+        type: 'national_id',
+        // Legacy ID numbers are 7-8 digits; allow up to 9 for newer numbering.
+        // Deliberately excludes the 9-digit SERIAL NUMBER label (see id_number labels).
+        id_number_regex: /^\d{7,9}$/,
+        field_labels: {
+          name: [/full\s*names?/i, /surname/i, /given\s*names?/i, /\bnames?\b/i],
+          date_of_birth: [/date\s*of\s*birth/i, /\bdob\b/i],
+          // The legacy card carries no expiry date, so only an explicit label matches.
+          // "DATE OF ISSUE" must never be read as expiry.
+          expiry_date: [/valid\s*(?:until|to)/i, /expiry/i, /expires/i, /date\s*of\s*expiry/i],
+          // Not the generic /number/ label: it would capture SERIAL NUMBER.
+          id_number: [/\bid\s*(?:no|number)\b/i, /identity\s*(?:no|number)/i, /namba(?:ri)?\s*ya\s*kitambulisho/i],
+          nationality: [/nationality/i, /citizenship/i],
+          address: [],
+          issuing_authority: [/place\s*of\s*issue/i],
+        },
+        date_format: 'DMY',
+        has_mrz: false,
+      },
+      {
+        type: 'passport',
+        // Letter followed by 7 digits (e.g. A1234567); loose enough for series changes.
+        id_number_regex: /^[A-Z]\d{6,8}$/,
+        field_labels: ENGLISH_LABELS,
+        date_format: 'DMY',
+        has_mrz: true,
+      },
+    ],
+  },
+
   PH: {
     country: 'PH',
     document_types: [
@@ -702,6 +742,8 @@ export const INTERNATIONAL_HEADER_NOISE = new Set([
   'republika e shqip\u00ebris\u00eb', 'let\u00ebrnjoftim', 'kart\u00eb identiteti',
   // Japanese
   '\u904b\u8ee2\u514d\u8a31\u8a3c', '\u30de\u30a4\u30ca\u30f3\u30d0\u30fc\u30ab\u30fc\u30c9',
+  // Kenya \u2014 English + Swahili header lines
+  'republic of kenya', 'jamhuri ya kenya',
   // Korean
   '\uc6b4\uc804\uba74\ud5c8\uc99d', '\uc8fc\ubbfc\ub4f1\ub85d\uc99d',
 ]);
