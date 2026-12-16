@@ -28,7 +28,7 @@ import {
   createDeepfakeDetector,
   decryptSecret,
   FLOW_PRESETS,
-  applyPassportOverride,
+  applySingleSidedOverride,
 } from '@idswyft/shared';
 import type {
   HeadTurnLivenessMetadata,
@@ -208,7 +208,11 @@ async function hydrateSession(verificationId: string, isSandbox: boolean, develo
   let flow = FLOW_PRESETS[mode] ?? INLINE_FLOW_FALLBACKS[mode] ?? FLOW_PRESETS.full;
 
   // Passports are single-sided — dynamically skip back step on re-hydration
-  flow = applyPassportOverride(flow, savedState?.front_extraction?.ocr?.detected_document_type as string | undefined);
+  flow = applySingleSidedOverride(
+    flow,
+    savedState?.front_extraction?.ocr?.detected_document_type as string | undefined,
+    savedState?.front_extraction?.ocr?.issuing_country as string | undefined,
+  );
 
   if (mode !== 'full') {
     logger.info('hydrateSession flow resolution', {
@@ -1508,14 +1512,18 @@ router.post('/:verification_id/back-document',
     // Passports are single-sided — check if front OCR already detected a passport
     if (flow.requiresBack) {
       const savedState = await loadSessionState(verification_id);
-      flow = applyPassportOverride(flow, savedState?.front_extraction?.ocr?.detected_document_type as string | undefined);
+      flow = applySingleSidedOverride(
+    flow,
+    savedState?.front_extraction?.ocr?.detected_document_type as string | undefined,
+    savedState?.front_extraction?.ocr?.issuing_country as string | undefined,
+  );
     }
 
     if (!flow.requiresBack) {
       const presetRequiresBack = (FLOW_PRESETS[vrMode] ?? FLOW_PRESETS.full).requiresBack;
       const skippedDueToPassport = presetRequiresBack && !flow.requiresBack;
       const reason = skippedDueToPassport
-        ? 'A passport was detected — passports are single-sided and do not require a back document.'
+        ? 'A single-sided document (passport or supported national ID) was detected — no back document is required.'
         : `Back document is not required for "${vrMode}" verification mode.`;
       return res.status(400).json({
         success: false,

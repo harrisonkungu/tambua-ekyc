@@ -267,6 +267,40 @@ export function applyPassportOverride(flow: FlowConfig, detectedDocType?: string
   return flow;
 }
 
+/**
+ * Country/document pairs whose card has no machine-readable back (no PDF417 or MRZ)
+ * and therefore nothing to cross-validate against the front.
+ * Tambua eKYC addition: Kenyan national ID cards.
+ */
+const SINGLE_SIDED_NATIONAL_ID_COUNTRIES = new Set(['KE']);
+
+/**
+ * Extends applyPassportOverride: also skips the back-document step for national ID
+ * cards from countries listed in SINGLE_SIDED_NATIONAL_ID_COUNTRIES. Needs the
+ * issuing country, which comes from the caller-supplied issuing_country (the OCR
+ * result echoes it). Without a country this behaves exactly like applyPassportOverride.
+ *
+ * Trade-off: skipping the back also skips front/back cross-validation, so the
+ * registry (IPRS) check and face match carry more weight for these documents.
+ */
+export function applySingleSidedOverride(
+  flow: FlowConfig,
+  detectedDocType?: string,
+  issuingCountry?: string | null,
+): FlowConfig {
+  const passport = applyPassportOverride(flow, detectedDocType);
+  if (passport !== flow) return passport;
+  if (
+    flow.requiresBack &&
+    detectedDocType === 'national_id' &&
+    issuingCountry &&
+    SINGLE_SIDED_NATIONAL_ID_COUNTRIES.has(issuingCountry.toUpperCase())
+  ) {
+    return { ...flow, requiresBack: false, afterFront: flow.afterCrossVal };
+  }
+  return flow;
+}
+
 // --- Age Estimation Result ---
 export interface AgeEstimationResult {
   document_face_age: number | null;

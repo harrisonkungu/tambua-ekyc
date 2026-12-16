@@ -17,7 +17,7 @@
 
 import { randomUUID } from 'crypto';
 import { SessionFlowError } from '../exceptions.js';
-import { VerificationStatus, FLOW_PRESETS, applyPassportOverride } from '@idswyft/shared';
+import { VerificationStatus, FLOW_PRESETS, applySingleSidedOverride } from '@idswyft/shared';
 import type {
   VerificationStatusType,
   FrontExtractionResult,
@@ -170,7 +170,11 @@ export class VerificationSession {
     this.state.front_extraction = frontResult;
 
     // Passports are single-sided — skip back document + cross-validation
-    this.flow = applyPassportOverride(this.flow, frontResult.ocr?.detected_document_type as string | undefined);
+    this.flow = applySingleSidedOverride(
+      this.flow,
+      frontResult.ocr?.detected_document_type as string | undefined,
+      (frontResult.ocr?.issuing_country as string | undefined) ?? this.state.issuing_country,
+    );
 
     this.transition(this.flow.afterFront as VerificationStatusType);
 

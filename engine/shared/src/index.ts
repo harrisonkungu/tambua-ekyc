@@ -79,6 +79,7 @@ export {
   GateResultSchema,
   FLOW_PRESETS,
   applyPassportOverride,
+  applySingleSidedOverride,
 } from './verification/models/schemas.js';
 export type {
   FrontExtractionResult,
