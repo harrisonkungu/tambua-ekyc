@@ -6,9 +6,48 @@ import { catchAsync, ValidationError } from '@/middleware/errorHandler.js';
 import { validate } from '@/middleware/validate.js';
 import { config } from '@/config/index.js';
 import { resolvePublicAssetUrl } from '@/services/storage.js';
-import { encryptSecret, decryptSecret, maskApiKey } from '@idswyft/shared';
+import { encryptSecret, decryptSecret, maskApiKey, normalizeFraudPolicy, FRAUD_PRESETS, FRAUD_CONTROL_INFO, DEFAULT_FRAUD_POLICY } from '@idswyft/shared';
 
 const router = express.Router();
+
+// ─── Fraud controls ─────────────────────────────────────────
+
+router.get('/settings/fraud-controls',
+  authenticateDashboard,
+  catchAsync(async (req: Request, res: Response) => {
+    const developerId = (req as any).developer.id;
+    const { data } = await supabase.from('developers').select('fraud_policy').eq('id', developerId).single();
+    const policy = data?.fraud_policy ? normalizeFraudPolicy(data.fraud_policy) : DEFAULT_FRAUD_POLICY;
+    res.json({
+      policy,
+      is_default: !data?.fraud_policy,
+      presets: FRAUD_PRESETS,
+      controls: FRAUD_CONTROL_INFO,
+      // Plain statements of what each detector can and cannot do today, shown in the portal.
+      detector_status: {
+        document_tampering: { available: true, note: 'Heuristic image forensics. Fires on some genuine phone photos, so refusals are off until tuned on real traffic.' },
+        ai_generated_document: { available: true, note: 'Heuristic. Known to over-fire on camera photos; review only is recommended.' },
+        document_layout: { available: true, note: 'Checks portrait position against the card type.' },
+        photocopy_or_screen: { available: true, note: 'Heuristic checks for moire, missing colour and flat tones.' },
+        image_substitution: { available: true, note: 'Heuristic checks that the portrait was processed like the rest of the card.' },
+        deepfake: { available: false, note: 'The deepfake model is not installed in this deployment, so this control reads nothing until it is.' },
+      },
+    });
+  })
+);
+
+router.put('/settings/fraud-controls',
+  authenticateDashboard,
+  [body('policy').isObject().withMessage('policy must be an object'), body('preset').optional().isIn(['lenient', 'recommended', 'strict'])],
+  validate,
+  catchAsync(async (req: Request, res: Response) => {
+    const developerId = (req as any).developer.id;
+    // Choosing a preset replaces every value; otherwise the submitted numbers are cleaned and saved.
+    const policy = req.body.preset ? FRAUD_PRESETS[req.body.preset as keyof typeof FRAUD_PRESETS] : normalizeFraudPolicy(req.body.policy);
+    await supabase.from('developers').update({ fraud_policy: policy }).eq('id', developerId);
+    res.json({ success: true, policy });
+  })
+);
 
 // ─── LLM Provider Settings ──────────────────────────────────
 

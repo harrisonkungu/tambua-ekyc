@@ -108,7 +108,19 @@ export async function verifyHeadTurnLiveness(
   const facesPresentCount = frameDetections.filter(
     (fd) => fd.detection !== null && fd.detection.confidence >= MIN_FACE_CONFIDENCE,
   ).length;
-  const allFacesPresent = facesPresentCount === frameDetections.length;
+  // Burst clients also record frames at the extremes of the turn, where a face
+  // detector can legitimately lose a profile-ish face. Legacy 6-frame clients must
+  // still have a face in every frame; burst clients need 80% (and the start frame).
+  const hasBurst = frameDetections.some(
+    (fd) => fd.frame.phase === 'turn_sample' || fd.frame.phase === 'return_sample',
+  );
+  const requiredRatio = hasBurst ? 0.8 : 1;
+  const startHasFace = frameDetections.some(
+    (fd) => fd.frame.phase === 'turn_start' && fd.detection !== null && fd.detection.confidence >= MIN_FACE_CONFIDENCE,
+  );
+  const allFacesPresent = frameDetections.length > 0
+    && facesPresentCount / frameDetections.length >= requiredRatio
+    && (!hasBurst || startHasFace);
   checks.face_present_all_frames = {
     passed: allFacesPresent,
     weight: WEIGHTS.face_present_all_frames,
@@ -117,12 +129,11 @@ export async function verifyHeadTurnLiveness(
 
   // Separate motion frames for turn checks
   const motionFrames = frameDetections.filter(
-    (fd) => ['turn_start', 'turn_peak', 'turn_return'].includes(fd.frame.phase),
+    (fd) => ['turn_start', 'turn_peak', 'turn_return', 'turn_sample', 'return_sample'].includes(fd.frame.phase),
   );
 
   // -- Check 2: Head turn detected --
   const turnStart = motionFrames.find((fd) => fd.frame.phase === 'turn_start');
-  const turnPeak = motionFrames.find((fd) => fd.frame.phase === 'turn_peak');
   const turnReturn = motionFrames.find((fd) => fd.frame.phase === 'turn_return');
 
   let startYaw = 0;
@@ -132,10 +143,38 @@ export async function verifyHeadTurnLiveness(
   if (turnStart?.detection) {
     startYaw = estimateYawFromLandmarks(turnStart.detection.landmarks);
   }
-  if (turnPeak?.detection) {
-    peakYaw = estimateYawFromLandmarks(turnPeak.detection.landmarks);
+
+  // Front-facing camera: physical left turn -> nose moves right in the raw image -> positive yaw.
+  const expectedSign = metadata.challenge_direction === 'left' ? 1 : -1;
+  const yawOf = (fd: { detection: FaceLandmarksDetectionResult | null }) =>
+    fd.detection ? estimateYawFromLandmarks(fd.detection.landmarks) : null;
+  const afterStart = (fd: { frame: AnalysisFrame }) =>
+    !turnStart || fd.frame.timestamp >= turnStart.frame.timestamp;
+
+  // Peak: the frame turned furthest in the requested direction among the turn frames
+  // (the timer snapshot plus the burst). One badly timed snapshot no longer decides.
+  const peakCandidates = motionFrames.filter(
+    (fd) => (fd.frame.phase === 'turn_peak' || fd.frame.phase === 'turn_sample') && afterStart(fd) && fd.detection,
+  );
+  let bestShift = -Infinity;
+  for (const fd of peakCandidates) {
+    const y = yawOf(fd)!;
+    const shift = (y - startYaw) * expectedSign;
+    if (shift > bestShift) { bestShift = shift; peakYaw = y; }
   }
-  if (turnReturn?.detection) {
+  if (!peakCandidates.length) peakYaw = startYaw;
+
+  // Return: the frame closest to the starting pose among the return frames.
+  const returnCandidates = motionFrames.filter(
+    (fd) => (fd.frame.phase === 'turn_return' || fd.frame.phase === 'return_sample') && fd.detection,
+  );
+  let bestReturn = Infinity;
+  for (const fd of returnCandidates) {
+    const y = yawOf(fd)!;
+    const d = Math.abs(y - startYaw);
+    if (d < bestReturn) { bestReturn = d; returnYaw = y; }
+  }
+  if (!returnCandidates.length && turnReturn?.detection) {
     returnYaw = estimateYawFromLandmarks(turnReturn.detection.landmarks);
   }
 
@@ -148,8 +187,6 @@ export async function verifyHeadTurnLiveness(
 
   // -- Check 3: Correct direction --
   const yawShift = peakYaw - startYaw;
-  // Front-facing camera: physical left turn -> nose moves right in raw image -> positive yaw
-  const expectedSign = metadata.challenge_direction === 'left' ? 1 : -1;
   const directionCorrect = yawDelta >= MIN_YAW_DELTA && yawShift * expectedSign > 0;
   checks.correct_direction = {
     passed: directionCorrect,

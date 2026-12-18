@@ -705,6 +705,197 @@ export function getCountryFormat(
 }
 
 /**
+ * Deterministic Kenya detector for OCR text. Kenyan IDs carry no MRZ on the legacy
+ * card, so the issuing country cannot be read from a checksum. When the caller
+ * supplies no country, the English or Swahili state header ("REPUBLIC OF KENYA" /
+ * "JAMHURI YA KENYA") lets the engine still route to the KE registry rather than
+ * the generic path, which mistakes the 9-digit SERIAL NUMBER for the ID number.
+ */
+export function isLikelyKenyanDocument(rawText: string | null | undefined): boolean {
+  if (!rawText) return false;
+  return /\bREPUBLIC\s+OF\s+KENYA\b/i.test(rawText) || /\bJAMHURI\s*YA\s*KENYA\b/i.test(rawText);
+}
+
+/**
+ * How much of the text looks like a Kenyan ID card read the right way up: printed labels and
+ * the start of a machine-readable line. Upside-down or sideways photos come out of the OCR as
+ * noise and score 0-1; an upright card scores 3 or more. Used only to choose between two
+ * readings of the same image (as-is vs turned 180 degrees), never to decide a verification.
+ */
+export function kenyanBackTextScore(rawText: string | null | undefined): number {
+  if (!rawText) return 0;
+  const marks: RegExp[] = [
+    /\bJAMHURI\b/i, /\bREPUBLIC\s+OF\s+KENYA\b/i, /\bDATE\s*OF\s*ISSUE\b/i, /\bDATE\s*OF\s*BIRTH\b/i,
+    /\bSERIAL\s*N\w*/i, /\bID\s*N(?:O|UM\w*)\b/i, /\bFULL\s*NAMES?\b/i, /\bPLACE\s*OF\s*ISSUE\b/i,
+    /\bDISTRICT\b/i, /\bHOLDER.?S?\s*SIGN/i, /\bPRINCIPAL\s*REGISTRAR/i, /\bSUB-?LOCATION\b/i, /\bCOUNTY\b/i,
+    /(?:^|\n)\s*ID(?:KEN|KYA)\d/,
+  ];
+  return marks.reduce((n, re) => n + (re.test(rawText) ? 1 : 0), 0);
+}
+
+/** A real calendar date as YYYY-MM-DD, or null. */
+function toIsoDate(d: string, m: string, y: string): string | null {
+  const day = Number(d), month = Number(m), year = Number(y);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) return null;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Printed labels and headers that must never be part of a person's name. */
+const KE_NAME_LABELS = /\b(?:PLACE\s+OF\s+(?:BIRTH|ISSUE)|DATE\s+OF\s+(?:BIRTH|EXPIRY|ISSUE)|DISTRICT\s+OF\s+BIRTH|ID\s+NUMBER|SERIAL\s+NUMBER|NATIONALITY|SURNAME|GIVEN\s+NAMES?|FULL\s+NAMES?|HOLDER'?S?\s+SIGN(?:ATURE)?|SIGNATURE|NAMBA|MAISHA|REPUBLIC\s+OF\s+KENYA|JAMHURI\s*YA\s*KENYA|KITAMBULISHO(?:\s+CHA\s+TAIFA)?|NATIONAL\s+IDENTITY\s+CARD|SEX|MALE|FEMALE)\b/gi;
+
+/** Looks like a field label or fragment of one rather than a nationality value. */
+const KE_LABEL_FRAGMENT = /\b(?:date|birth|place|issue|expiry|sex|of|number|namba|serial|names?)\b/i;
+
+/**
+ * Deterministic second pass for the Kenyan national ID (incl. the Maisha card).
+ * The generic label matcher misses three layouts on these cards:
+ *   - "ID NUMBER 12345678 Maisha DATE OF EXPIRY ..." (value on the same line as other labels)
+ *   - "21.03. 2035" (a space after the dot inside a date)
+ *   - "NATIONALITY" with the value ("KEN") on a later line, so the next label is captured instead
+ * It only fills a field that is missing (or, for nationality, is clearly a label), never
+ * overwrites a plausible value, and never reads the 9-digit SERIAL NUMBER as the ID number.
+ */
+export function refineKenyanNationalId(
+  ocr: { name?: string; full_name?: string; date_of_birth?: string; document_number?: string; expiration_date?: string; nationality?: string; sex?: string; date_of_issue?: string; serial_number?: string; document_variant?: string },
+  rawText: string | null | undefined,
+): void {
+  if (!rawText) return;
+
+  // ── Older (second-generation) card: SERIAL NUMBER + ID NUMBER on the top line, a DATE OF ISSUE,
+  // and no expiry date or nationality printed anywhere. Marked so that later steps treat those
+  // two fields as "not on this card" rather than "could not be read".
+  const gen2 = /\bSERIAL\s*N\w*/i.test(rawText) && /\bDATE\s*OF\s*ISSUE\b/i.test(rawText)
+    && !/\bDATE\s*OF\s*EXPIRY\b/i.test(rawText) && !/\bMAISHA\b/i.test(rawText);
+  if (gen2) {
+    ocr.document_variant = 'KE_GEN2';
+    const serial = rawText.match(/\bSERIAL\s*N\w*[\s:.\-]*(\d{9})(?!\d)/i);
+    if (serial) ocr.serial_number = serial[1];
+    const issued = rawText.match(/\bDATE\s*OF\s*ISSUE\b[\s:.\-]*(\d{1,2})\s*[.\-\/]\s*(\d{1,2})\s*[.\-\/]\s*(\d{4})(?!\d)/i);
+    if (issued) {
+      const iso = toIsoDate(issued[1], issued[2], issued[3]);
+      if (iso) ocr.date_of_issue = iso;
+    }
+  }
+
+  // ── ID number: exactly 7-9 digits. A label's neighbour must not stick to it ("12345678Maisha").
+  // The label itself is often truncated by the camera ("ID NUMBE"), so NUM + anything is enough.
+  // The camera often drops or garbles the I of the label ("D NUMBER", "(D NUMBER", "1D NUMBER"),
+  // so the label is: an optional stray I/1/l/|/( then D, then NO / NUMBER. The lookbehind keeps it
+  // from matching inside another word.
+  let idLabelled = rawText.match(/(?<![A-Za-z])[I1l|(\[]?D\s*N(?:O|UM\w*)\b[\s:.\-]*(\d{7,9})(?!\d)/i);
+  if (!idLabelled && gen2) {
+    // "SERIAL NUMBER: 249368662 SIN NUMBER: 39044627": the camera reads "ID" as "SIN" and the two
+    // numbers share a line. Take the number after the second NUMBER label (7-8 digits; the
+    // 9-digit one is the serial).
+    const withoutSerial = rawText.replace(/\bSERIAL\s*N\w*[\s:.\-]*\d{9}(?!\d)/i, ' ');
+    idLabelled = withoutSerial.match(/\bN(?:O|UM\w*)\b[\s:.\-]*(\d{7,8})(?!\d)/i);
+  }
+  // Failing that, a line that is nothing but 8 digits. The vertical serial number is 9, and
+  // anything else (dates, phone-like runs) has separators, so an 8-digit line is the ID number
+  // only when there is exactly one.
+  const loneEight = [...rawText.matchAll(/^\s*(\d{8})\s*$/gm)].map(m => m[1]);
+  const idFallback = [...new Set(loneEight)].length === 1 ? loneEight[0] : null;
+  // Maisha card with the ID NUMBER label unread: the number is the 9 digits printed directly above
+  // the DATE OF EXPIRY label. (The serial number is printed vertically at the card's edge, so it
+  // is never the run that sits on the line before that label.)
+  const idBeforeExpiry = gen2 ? null
+    : rawText.match(/(?<!\d)(\d{9})(?!\d)[^\n\d]*\n\s*DATE\s*OF\s*EXPIRY\b/i);
+  if (!ocr.document_number) {
+    if (idLabelled) ocr.document_number = idLabelled[1];
+    else if (idBeforeExpiry) ocr.document_number = idBeforeExpiry[1];
+    else if (idFallback) ocr.document_number = idFallback;
+  } else if (idLabelled && ocr.document_number !== idLabelled[1]
+      && (ocr.document_number === ocr.serial_number || (ocr.document_number.length === 9 && idLabelled[1].length < 9))) {
+    // The generic reader took the SERIAL NUMBER for the ID number (both are digit runs on the
+    // same line). A number that follows an ID label is the ID number, so it wins.
+    ocr.document_number = idLabelled[1];
+  } else if (!/^\d{7,9}$/.test(ocr.document_number)) {
+    const glued = ocr.document_number.match(/^(\d{7,9})(?=[A-Za-z])/);
+    if (idLabelled) ocr.document_number = idLabelled[1];
+    else if (glued) ocr.document_number = glued[1];
+  }
+
+  // ── Expiry
+  if (!ocr.expiration_date) {
+    // A comma is sometimes read for a full stop ("29,01.2036").
+    const m = rawText.match(/\bDATE\s*OF\s*EXPIRY\b[\s:.\-]*(\d{1,2})\s*[.,\-\/]\s*(\d{1,2})\s*[.,\-\/]\s*(\d{4})(?!\d)/i);
+    if (m) {
+      const iso = toIsoDate(m[1], m[2], m[3]);
+      if (iso) ocr.expiration_date = iso;
+    }
+  }
+
+  // Expiry fallback: the only future date on the card (never on the older card: it has none).
+  if (!ocr.expiration_date && !gen2) {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const future = [...rawText.matchAll(/(?<!\d)(\d{1,2})\s*[.,\-\/]\s*(\d{1,2})\s*[.,\-\/]\s*(\d{4})(?!\d)/g)]
+      .map(m => toIsoDate(m[1], m[2], m[3]))
+      .filter((d): d is string => !!d && d > todayIso && d <= '2100-01-01');
+    const unique = [...new Set(future)];
+    if (unique.length === 1) ocr.expiration_date = unique[0];
+  }
+
+  // ── Date of birth: the date right after the DATE OF BIRTH label, else the only past date left.
+  if (!ocr.date_of_birth) {
+    const DATE = /(?<!\d)(\d{1,2})\s*[.,\-\/]\s*(\d{1,2})\s*[.,\-\/]\s*(\d{4})(?!\d)/;
+    const today = new Date().toISOString().slice(0, 10);
+    const after = rawText.match(/\bDATE\s*OF\s*BIRTH\b([\s\S]{0,80})/i);
+    let dob: string | null = null;
+    if (after) {
+      const m = after[1].match(DATE);
+      if (m) dob = toIsoDate(m[1], m[2], m[3]);
+    }
+    if (!dob) {
+      const found = [...rawText.matchAll(new RegExp(DATE.source, 'g'))]
+        .map(m => toIsoDate(m[1], m[2], m[3]))
+        .filter((d): d is string => !!d && d < today && d !== ocr.expiration_date && d >= '1900-01-01');
+      const unique = [...new Set(found)];
+      if (unique.length === 1) dob = unique[0];
+    }
+    if (dob && dob < today) ocr.date_of_birth = dob;
+  }
+
+  // ── Name. Built from the SURNAME and GIVEN NAME lines, each cut at the first stray label or
+  // digit ("HARRISON MUIRURI SEX NATIONALITY ... MALI F KEN" is one OCR line on the real card).
+  const cleanName = (n: string) => n.replace(KE_NAME_LABELS, ' ').replace(/\s+/g, ' ').trim();
+  const STOP = '(?=\\b(?:SEX|NATIONALITY|DATE|PLACE|ID|NUMBE\\w*|MAL[EI1]|FEMALE|KEN|NAMBA|MAISHA|SURNAME|GIVEN)\\b|\\d|\\n|$)';
+  const labelled = (label: string) => {
+    const m = rawText.match(new RegExp(`\\b${label}\\b[\\s:]*([A-Z][A-Z'\\- ]*?)\\s*${STOP}`));
+    const v = m ? cleanName(m[1]) : '';
+    return v.split(' ').filter(t => t.length >= 2).join(' ');
+  };
+  const surname = labelled('SURNAME');
+  const given = labelled('GIVEN\\s*NAMES?');
+  const current = ocr.name ?? ocr.full_name ?? '';
+  const cleaned = current ? cleanName(current) : '';
+  const STRAY = /\b(?:MAL[EI1]|FEMALE|SEX|KEN|NATIONALITY)\b|(?:^|\s)[A-Z](?=\s|$)/;
+  let next = cleaned;
+  if (surname && given && (!cleaned || STRAY.test(cleaned) || cleaned.split(' ').filter(Boolean).length < 2)) {
+    next = `${given} ${surname}`;
+  }
+  if (next && next !== current) {
+    ocr.name = next;
+    if (ocr.full_name !== undefined || !current) ocr.full_name = next;
+  }
+
+  // ── Sex: MALE / MALI / FEMALE printed on the card (the camera often turns the E into an I).
+  if (/\bFEMALE\b/i.test(rawText)) ocr.sex = 'F';
+  else if (/\bMAL[EI1]\b/i.test(rawText)) ocr.sex = 'M';
+
+  const nat = (ocr.nationality ?? '').trim();
+  // Any value that is KEN plus neighbouring text ("F KEN 20.06.1996": sex and birth date
+  // read into the same cell) is just KEN. "KENYA" does not match \bKEN\b.
+  if (nat && nat !== 'KEN' && /\bKEN\b/.test(nat.toUpperCase())) {
+    ocr.nationality = 'KEN';
+  } else if (!nat || KE_LABEL_FRAGMENT.test(nat)) {
+    // "KEN" as its own upper-case token; "KENYA" in the header does not match \bKEN\b.
+    if (/\bKEN\b/.test(rawText)) ocr.nationality = 'KEN';
+    else if (nat) ocr.nationality = undefined;
+  }
+}
+
+/**
  * Validate a document number against the country-specific format.
  */
 export function validateIdNumber(country: string, documentType: string, idNumber: string): boolean {

@@ -29,6 +29,7 @@ import healthRoutes from './routes/health.js';
 import webhookRoutes from './routes/webhooks.js';
 import vaasRoutes from './routes/vaas.js';
 import handoffRoutes from './routes/handoff.js';
+import captureRoutes from './routes/capture.js';
 import batchRoutes from './routes/batch.js';
 import addressVerificationRoutes from './routes/addressVerification.js';
 import monitoringRoutes from './routes/monitoring.js';
@@ -130,6 +131,8 @@ app.use('/api', apiActivityLogger);
 // Mount API routes
 app.use('/api/v2/verify', newVerificationRoutes);
 app.use('/api/verify/handoff', handoffRoutes);
+// Volunteer data capture: authenticated by an unguessable per-collection token, not a cookie
+app.use('/api/capture', captureRoutes);
 // Cookie-authenticated route groups — enforce CSRF on mutations when auth cookie present
 app.use('/api/developer', conditionalCsrf, developerRoutes);
 app.use('/api/admin', conditionalCsrf, adminRoutes);

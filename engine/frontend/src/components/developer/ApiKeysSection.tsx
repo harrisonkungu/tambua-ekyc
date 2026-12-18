@@ -5,6 +5,7 @@ import { API_BASE_URL, getDocumentationApiUrl } from '../../config/api'
 import { isCommunity } from '../../config/edition'
 import { csrfHeader } from '../../lib/csrf'
 import { C } from '../../theme'
+import { DecisionExplanationPanel } from './DecisionExplanationPanel'
 import {
   TrashIcon,
   PlusIcon,
@@ -908,6 +909,10 @@ export function ApiKeysSection({ token, apiKeys, setApiKeys, stats, newFullKey, 
                         {verificationDetail.final_result || 'In progress'}
                       </div>
                     </div>
+
+                    {verificationDetail.decision_explanation && (
+                      <DecisionExplanationPanel explanation={verificationDetail.decision_explanation} />
+                    )}
 
                     {/* Cross-validation */}
                     {verificationDetail.cross_validation_results && (

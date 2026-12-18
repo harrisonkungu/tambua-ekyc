@@ -17,9 +17,11 @@
 
 import { randomUUID } from 'crypto';
 import { SessionFlowError } from '../exceptions.js';
-import { VerificationStatus, FLOW_PRESETS, applySingleSidedOverride } from '@idswyft/shared';
+import { VerificationStatus, FLOW_PRESETS, applySingleSidedOverride, frontIdSignals, liveCaptureSignals, evaluateFraudSignals, rejectionFor } from '@idswyft/shared';
 import type {
   VerificationStatusType,
+  FraudPolicy,
+  FraudSignal,
   FrontExtractionResult,
   BackExtractionResult,
   CrossValidationResult,
@@ -71,6 +73,16 @@ export interface SessionDeps {
   processLiveCapture: (buffer: Buffer) => Promise<LiveCaptureResult>;
   computeFaceMatch: (idEmbedding: number[], liveEmbedding: number[], threshold: number) => FaceMatchResult;
   faceMatchThreshold?: number;
+  /**
+   * Let a face-match score at or above the threshold pass without a person looking.
+   * Off by default (fail closed): the embedding model cannot reliably tell different people
+   * apart on a printed ID portrait (measured: a different person scored higher than the same
+   * person), so a passing score alone is not trusted. Set FACE_MATCH_AUTO_PASS=true only after
+   * the matcher has been validated on real card-and-selfie pairs.
+   */
+  faceMatchAutoPass?: boolean;
+  /** The developer's fraud-control policy. Absent = no fraud controls beyond the fixed gates. */
+  fraudPolicy?: FraudPolicy;
   /** Optional AML screening — returns null if disabled */
   screenAML?: (fullName: string, dob?: string | null, nationality?: string | null) => Promise<AMLScreeningResult | null>;
   /** Whether voice authentication is enabled for this developer */
@@ -92,6 +104,7 @@ export interface SessionHydration {
   face_match?: FaceMatchResult | null;
   liveness?: { passed: boolean; score: number } | null;
   deepfake_check?: { isReal: boolean; realProbability: number; fakeProbability: number } | null;
+  fraud_findings?: SessionState['fraud_findings'];
   aml_screening?: {
     risk_level: string;
     match_found: boolean;
@@ -131,6 +144,7 @@ export class VerificationSession {
       face_match: hydration?.face_match ?? null,
       liveness: hydration?.liveness ?? null,
       deepfake_check: hydration?.deepfake_check ?? null,
+      fraud_findings: hydration?.fraud_findings ?? null,
       aml_screening: (hydration?.aml_screening as any) ?? null,
       age_estimation: hydration?.age_estimation ?? null,
       velocity_analysis: hydration?.velocity_analysis ?? null,
@@ -168,6 +182,9 @@ export class VerificationSession {
     }
 
     this.state.front_extraction = frontResult;
+
+    const frontFraud = this.applyFraudControls(frontIdSignals(frontResult));
+    if (frontFraud) return frontFraud;
 
     // Passports are single-sided — skip back document + cross-validation
     this.flow = applySingleSidedOverride(
@@ -315,6 +332,7 @@ export class VerificationSession {
     this.state.liveness = {
       passed: liveResult.liveness_passed,
       score: liveResult.liveness_score,
+      ...(liveResult.liveness_checks && { checks: liveResult.liveness_checks }),
     };
     this.state.deepfake_check = liveResult.deepfake_check ?? null;
 
@@ -324,12 +342,16 @@ export class VerificationSession {
       return this.hardReject(gate4);
     }
 
+    const liveFraud = this.applyFraudControls(liveCaptureSignals(liveResult));
+    if (liveFraud) return liveFraud;
+
     // Auto-trigger Step 5: Face Match
     this.transition(VerificationStatus.FACE_MATCHING);
 
     const idEmbedding = this.state.front_extraction!.face_embedding;
     const liveEmbedding = liveResult.face_embedding;
-    const threshold = this.deps.faceMatchThreshold ?? 0.60;
+    const fmPolicy = this.deps.fraudPolicy?.face_match;
+    const threshold = fmPolicy?.reject_below ?? this.deps.faceMatchThreshold ?? 0.60;
 
     // When either embedding is unavailable, mark for manual review.
     // ID card photos are often too small for face-api to extract an embedding.
@@ -357,6 +379,17 @@ export class VerificationSession {
         liveEmbedding ?? [],
         threshold,
       );
+      // A score below the threshold is still a rejection. A score above it is only a
+      // "looks similar", so it goes to a human unless auto-pass has been switched on.
+      const autoApprove = fmPolicy
+        ? fmPolicy.auto_approve_at !== null && faceMatchResult.similarity_score >= fmPolicy.auto_approve_at
+        : !!this.deps.faceMatchAutoPass;
+      if (faceMatchResult.passed && !autoApprove) {
+        faceMatchResult = {
+          ...faceMatchResult,
+          skipped_reason: 'automatic face matching is not trusted on ID-card photos; a reviewer must compare the live photo with the ID portrait',
+        };
+      }
     }
     this.state.face_match = faceMatchResult;
 
@@ -459,6 +492,26 @@ export class VerificationSession {
   }
 
   /** Handle a gate failure — transition to HARD_REJECTED */
+  /**
+   * Run signals through the fraud policy and record every finding on the session.
+   * Returns a hard-rejection result when any control's reject cut-off is reached, else null
+   * (a 'review' finding does not stop the flow; it sends the finished case to a person).
+   */
+  private applyFraudControls(signals: FraudSignal[]): StepResult | null {
+    if (!this.deps.fraudPolicy || signals.length === 0) return null;
+    const findings = evaluateFraudSignals(signals, this.deps.fraudPolicy);
+    this.state.fraud_findings = [...(this.state.fraud_findings ?? []), ...findings];
+    const refused = findings.find(f => f.action === 'reject');
+    if (!refused) return null;
+    const r = rejectionFor(refused);
+    return this.hardReject({
+      passed: false,
+      rejection_reason: r.reason as GateResult['rejection_reason'],
+      rejection_detail: r.detail,
+      user_message: r.user,
+    });
+  }
+
   private hardReject(gate: GateResult): StepResult {
     this.state.rejection_reason = gate.rejection_reason as any;
     this.state.rejection_detail = gate.rejection_detail;

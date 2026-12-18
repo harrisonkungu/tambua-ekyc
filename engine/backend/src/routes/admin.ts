@@ -8,6 +8,7 @@ import { WebhookService } from '@/services/webhook.js';
 import { StorageService } from '@/services/storage.js';
 import { supabase } from '@/config/database.js';
 import { logger } from '@/utils/logger.js';
+import { buildDecisionExplanation } from '@/verification/decisionExplanation.js';
 import { DataRetentionService } from '@/services/dataRetention.js';
 import { ProviderMetricsService } from '@/services/providerMetrics.js';
 import {
@@ -191,13 +192,13 @@ router.get('/verification/:id',
       .order('created_at', { ascending: true });
 
     // Resolve signed URLs for all documents and selfie
-    const documentUrls: Array<{ id: string; file_name: string; document_type: string; url: string | null }> = [];
+    const documentUrls: Array<{ id: string; file_name: string; document_type: string; is_back_of_id: boolean; url: string | null }> = [];
     for (const doc of (allDocuments || [])) {
       let url = null;
       if (doc.file_path) {
         try { url = await storageService.getFileUrl(doc.file_path, 3600); } catch { /* skip */ }
       }
-      documentUrls.push({ id: doc.id, file_name: doc.file_name, document_type: doc.document_type, url });
+      documentUrls.push({ id: doc.id, file_name: doc.file_name, document_type: doc.document_type, is_back_of_id: !!doc.is_back_of_id, url });
     }
 
     let selfieUrl = null;
@@ -292,12 +293,29 @@ router.get('/verification/:id',
       },
     };
 
+    // What the engine actually read, and why the gates decided as they did. Read from the
+    // session state, which is where the verification pipeline records them.
+    const { raw_text: _frontRaw, confidence_scores: _frontScores, ...frontFields } = (ctx.front_extraction?.ocr ?? {}) as Record<string, unknown>;
+    const extracted = {
+      front: ctx.front_extraction ? frontFields : null,
+      back: ctx.back_extraction?.qr_payload ?? null,
+      back_format: ctx.back_extraction?.barcode_format ?? null,
+      front_face_detected: ctx.front_extraction ? (ctx.front_extraction.face_confidence ?? 0) > 0 : null,
+    };
+    const explanation = buildDecisionExplanation({
+      status: verification.status,
+      state: ctx,
+      manualReviewReason: verification.manual_review_reason ?? null,
+    });
+
     res.json({
       verification: {
         ...verification,
         document_url: documentUrl,
         selfie_url: selfieUrl,
         documents: documentUrls,
+        extracted,
+        explanation,
         debug,
       }
     });

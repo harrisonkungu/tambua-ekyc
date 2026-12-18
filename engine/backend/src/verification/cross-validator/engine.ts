@@ -9,6 +9,7 @@
 import type { FrontExtractionResult, BackExtractionResult, CrossValidationResult } from '@idswyft/shared';
 import { FIELD_WEIGHTS, THRESHOLD_PASS, THRESHOLD_REVIEW } from './config.js';
 import { compareIdNumber, compareName, compareDate, compareNationality, compareAddress } from './comparators.js';
+import { compareMrzNameLine } from '@idswyft/shared';
 import { normalizeDate } from './normalizers.js';
 import { validateDlNumber } from './dlNumberValidator.js';
 import type { DlValidationResult } from './dlNumberValidator.js';
@@ -123,11 +124,39 @@ export function crossValidate(
 
   console.log('🔎 ── Cross-Validation Start ──────────────────────');
 
+  // Kenyan ID back (TD1 zone): the name line is read with damaged chevrons, so it is
+  // matched against the printed name by part instead of as a clean string. Such a back
+  // marks itself with `mrz_name_line`.
+  const isKenyaTd1Back = typeof backPayload.mrz_name_line === 'string';
+  const mrzNameLine = isKenyaTd1Back ? String(backPayload.mrz_name_line) : '';
+  let uncomparableCritical = 0;
+  // The name line is OCR'd several ways; each reading is compared with the printed name and the
+  // best one counts. A reading that is only partly right (below the pass mark, at least half the
+  // letters) is not proof of a different person, so it is sent to a person instead of rejected,
+  // but only when the ID number and date of birth match exactly (checked after the loop).
+  const mrzNameReadings = isKenyaTd1Back
+    ? [mrzNameLine, ...String(backPayload.mrz_name_candidates ?? '').split('|')].map(s => s.trim()).filter(Boolean)
+    : [];
+  let partialName = false;
+  const PARTIAL_NAME_FLOOR = 0.5;
+
   for (const [field, config] of Object.entries(FIELD_WEIGHTS)) {
     const frontValue = extractFrontField(frontOcr, field);
-    const backValue = extractBackField(backPayload, field);
+    let backValue = extractBackField(backPayload, field);
+
+    const useMrzName = field === 'full_name' && !backValue.trim() && mrzNameLine.trim().length > 0;
+    if (useMrzName) backValue = mrzNameLine;
 
     const bothPresent = frontValue.trim().length > 0 && backValue.trim().length > 0;
+
+    // A Kenyan back whose zone could not be read for this field: do not reject a genuine
+    // card for an OCR miss, but never let it pass as fully verified either (see verdict).
+    if (isKenyaTd1Back && config.critical && frontValue.trim() && !backValue.trim()) {
+      uncomparableCritical++;
+      fieldScores[field] = { score: 0, passed: false, weight: config.weight };
+      console.log(`⏭️  ${field}: not readable on the Kenyan back — REVIEW at best`);
+      continue;
+    }
 
     if (!bothPresent && !config.critical) {
       // Non-critical field missing on one side — skip, don't penalize
@@ -139,20 +168,33 @@ export function crossValidate(
 
     // Critical fields MUST be present on both sides — missing = failure
     const comparator = COMPARATORS[field];
-    const score = comparator ? comparator(frontValue, backValue) : 0;
+    const score = useMrzName
+      ? Math.max(...[...new Set([backValue, ...mrzNameReadings])].map(r => compareMrzNameLine(frontValue, r)))
+      : comparator ? comparator(frontValue, backValue) : 0;
     const passed = score >= config.passThreshold;
+    const partial = useMrzName && !passed && score >= PARTIAL_NAME_FLOOR;
+    if (partial) partialName = true;
 
     fieldScores[field] = { score, passed, weight: config.weight };
     matchedWeight += config.weight;
     weightedScore += score * config.weight;
 
-    if (config.critical && !passed) {
+    if (config.critical && !passed && !partial) {
       hasCriticalFailure = true;
     }
 
     const status = passed ? '✅' : (config.critical ? '❌ CRITICAL' : '⚠️');
     console.log(`${status} ${field} (w=${config.weight}, critical=${config.critical}): score=${score.toFixed(3)}, passed=${passed}`);
     console.log(`     front: ${describeFieldForLog(field, frontValue)} | back: ${describeFieldForLog(field, backValue)}`);
+  }
+
+  if (partialName) {
+    if (fieldScores.id_number?.passed && fieldScores.date_of_birth?.passed) {
+      uncomparableCritical++;
+      console.log('⚠️  Name line only partly readable, ID number and date of birth match — REVIEW at best');
+    } else {
+      hasCriticalFailure = true;
+    }
   }
 
   // ── DL Number Format Validation (weight 0 — supplementary signal) ──
@@ -207,6 +249,28 @@ export function crossValidate(
     verdict = 'PASS';
   } else {
     verdict = 'REVIEW';
+  }
+
+  // A critical field that could not be read from the back cannot be called verified.
+  if (uncomparableCritical > 0 && verdict === 'PASS') {
+    verdict = 'REVIEW';
+    console.log('⚠️  Kenyan back: critical field(s) unreadable — PASS capped to REVIEW');
+  }
+
+  // Older Kenyan card: the back's serial number and date of issue are check-digit verified, so
+  // they must agree with what the front prints. A disagreement is never a PASS, but it is only a
+  // REVIEW: a misread front digit looks exactly like it.
+  if (backPayload.document_variant === 'KE_GEN2' || frontOcr.document_variant === 'KE_GEN2') {
+    const frontSerial = String(frontOcr.serial_number ?? '').trim();
+    const backSerial = String(backPayload.serial_number ?? '').trim();
+    const frontIssued = String(frontOcr.date_of_issue ?? '').trim();
+    const backIssued = String(backPayload.date_of_issue ?? '').trim();
+    const serialDiffers = !!frontSerial && !!backSerial && frontSerial !== backSerial;
+    const issuedDiffers = !!frontIssued && !!backIssued && compareDate(frontIssued, backIssued) < 1;
+    if ((serialDiffers || issuedDiffers) && verdict === 'PASS') {
+      verdict = 'REVIEW';
+      console.log(`⚠️  Older Kenyan card: ${[serialDiffers && 'serial number', issuedDiffers && 'date of issue'].filter(Boolean).join(' and ')} differs front vs back — PASS capped to REVIEW`);
+    }
   }
 
   // DL format nudge: if format validation FAILED and we're borderline PASS, nudge to REVIEW

@@ -1,5 +1,5 @@
 import type { OCRData, CountryDocFormat } from '@idswyft/shared';
-import { applyUkDlCrossCheck } from '@idswyft/shared';
+import { applyUkDlCrossCheck, refineKenyanNationalId } from '@idswyft/shared';
 import type { FlatLine } from '../types.js';
 import { logger } from '@/utils/logger.js';
 import { BaseExtractor } from './BaseExtractor.js';
@@ -180,6 +180,18 @@ export class InternationalExtractor extends BaseExtractor {
       }
     }
 
+    // Kenya: deterministic second pass for layouts the label matcher misses
+    if (country === 'KE' && format.type === 'national_id') {
+      const text = flatLines.map(l => l.text).join('\n');
+      const before = { n: ocrData.nationality, d: ocrData.document_number, e: ocrData.expiration_date, nm: ocrData.name, b: ocrData.date_of_birth };
+      refineKenyanNationalId(ocrData, text);
+      if (ocrData.document_number && ocrData.document_number !== before.d) ocrData.confidence_scores!.document_number = 0.85;
+      if (ocrData.expiration_date && ocrData.expiration_date !== before.e) ocrData.confidence_scores!.expiration_date = 0.85;
+      if (ocrData.nationality && ocrData.nationality !== before.n) ocrData.confidence_scores!.nationality = 0.85;
+      if (ocrData.name && ocrData.name !== before.nm) ocrData.confidence_scores!.name = 0.85;
+      if (ocrData.date_of_birth && ocrData.date_of_birth !== before.b) ocrData.confidence_scores!.date_of_birth = 0.85;
+    }
+
     ocrData.issuing_country = country;
   }
 
@@ -189,7 +201,7 @@ export class InternationalExtractor extends BaseExtractor {
     const monthNameResult = parseMonthNameDate(dateStr);
     if (monthNameResult) return monthNameResult;
 
-    const m = dateStr.match(/(\d{1,4})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
+    const m = dateStr.match(/(?<!\d)(\d{1,4})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})(?!\d)/);
     if (!m) return dateStr;
 
     let [, p1, p2, p3] = m;

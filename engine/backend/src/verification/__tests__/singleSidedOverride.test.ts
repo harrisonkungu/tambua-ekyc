@@ -4,15 +4,10 @@ import { FLOW_PRESETS, applySingleSidedOverride, classifyDocument } from '@idswy
 describe('applySingleSidedOverride', () => {
   const full = FLOW_PRESETS.full;
 
-  it('skips the back step for a Kenyan national ID', () => {
-    const flow = applySingleSidedOverride(full, 'national_id', 'KE');
-    expect(flow.requiresBack).toBe(false);
-    expect(flow.afterFront).toBe(full.afterCrossVal);
-    expect(flow.requiresLiveness).toBe(true);
-  });
-
-  it('is case-insensitive on the country code', () => {
-    expect(applySingleSidedOverride(full, 'national_id', 'ke').requiresBack).toBe(false);
+  it('follows the chosen journey for a Kenyan national ID: the back step is kept', () => {
+    expect(applySingleSidedOverride(full, 'national_id', 'KE')).toBe(full);
+    expect(applySingleSidedOverride(full, 'national_id', 'ke')).toBe(full);
+    expect(applySingleSidedOverride(FLOW_PRESETS.document_only, 'national_id', 'KE').requiresBack).toBe(true);
   });
 
   it('keeps the back step for other countries and for a missing country', () => {
@@ -25,8 +20,9 @@ describe('applySingleSidedOverride', () => {
     expect(applySingleSidedOverride(full, 'drivers_license', 'KE')).toBe(full);
   });
 
-  it('still skips the back for passports regardless of country', () => {
+  it('still skips the back for passports, which have no back page', () => {
     expect(applySingleSidedOverride(full, 'passport', undefined).requiresBack).toBe(false);
+    expect(applySingleSidedOverride(full, 'passport', 'KE').requiresBack).toBe(false);
   });
 
   it('leaves flows that already skip the back untouched', () => {
@@ -34,9 +30,10 @@ describe('applySingleSidedOverride', () => {
     expect(applySingleSidedOverride(identity, 'national_id', 'KE')).toBe(identity);
   });
 
-  it('document_only completes after the front for a Kenyan ID', () => {
-    const flow = applySingleSidedOverride(FLOW_PRESETS.document_only, 'national_id', 'KE');
-    expect(flow.afterFront).toBe('COMPLETE');
+  it('each journey keeps its own shape', () => {
+    expect(FLOW_PRESETS.full).toMatchObject({ requiresBack: true, requiresLiveness: true, requiresFaceMatch: true });
+    expect(FLOW_PRESETS.document_only).toMatchObject({ requiresBack: true, requiresLiveness: false, afterCrossVal: 'COMPLETE' });
+    expect(FLOW_PRESETS.identity).toMatchObject({ requiresBack: false, requiresLiveness: true, requiresFaceMatch: true });
   });
 });
 

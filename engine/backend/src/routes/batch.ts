@@ -159,6 +159,7 @@ async function processBatchItem(
         processLiveCapture: async () => { throw new Error('Not available in batch mode'); },
         computeFaceMatch,
         faceMatchThreshold: getFaceMatchingThresholdSync(isSandbox),
+        faceMatchAutoPass: process.env.FACE_MATCH_AUTO_PASS === 'true',
       };
       const session = new VerificationSession(deps, { session_id: vId });
 

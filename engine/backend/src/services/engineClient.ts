@@ -307,9 +307,19 @@ export async function extractFront(
 /**
  * Extract back document data via the engine worker.
  */
-export async function extractBack(imageBuffer: Buffer): Promise<BackExtractionResult> {
+export async function extractBack(
+  imageBuffer: Buffer,
+  opts: { includeText?: boolean; issuingCountry?: string } = {},
+): Promise<BackExtractionResult & { raw_text?: string }> {
   logger.info('Calling engine: /extract/back');
-  return callEngine<BackExtractionResult>('/extract/back', imageBuffer, {});
+  return callEngine<BackExtractionResult & { raw_text?: string }>(
+    '/extract/back', imageBuffer,
+    {
+      ...(opts.includeText ? { include_text: 'true' } : {}),
+      // The country read from the front tells the engine which kind of back to expect.
+      ...(opts.issuingCountry ? { issuing_country: opts.issuingCountry } : {}),
+    },
+  );
 }
 
 /**

@@ -99,6 +99,24 @@ export function evaluateGate1(front: FrontExtractionResult): GateResult {
     };
   }
 
+  // Kenya MRZ (ICAO check digits, Kenya rules, printed-vs-MRZ). A REJECT is a hard
+  // failure: a Kenyan document whose MRZ does not validate or contradicts the printed
+  // data is not accepted. REVIEW is logged as a soft signal.
+  if (front.mrz_checks) {
+    if (front.mrz_checks.verdict === 'REJECT') {
+      logger.warn('Gate 1: Kenya MRZ validation failed', { failed: front.mrz_checks.failed_codes });
+      return {
+        passed: false,
+        rejection_reason: 'MRZ_VALIDATION_FAILED',
+        rejection_detail: `MRZ validation failed: ${front.mrz_checks.failed_codes.join(', ')}`,
+        user_message: 'We could not validate the machine-readable zone of your document. Please retake the photo with the bottom lines of the page fully visible and in focus.',
+      };
+    }
+    if (front.mrz_checks.verdict === 'REVIEW') {
+      logger.warn('Gate 1: Kenya MRZ needs review (soft check — passing)', { failed: front.mrz_checks.failed_codes });
+    }
+  }
+
   // Soft check: face presence — warn but do not reject.
   // ID card photos are often too small for face-api to detect reliably.
   // The real face verification happens at Gate 5 (selfie vs document).

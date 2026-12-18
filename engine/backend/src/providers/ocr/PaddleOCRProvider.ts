@@ -3,7 +3,7 @@
 let PaddleOcrService: any;
 type PaddleOcrResult = any;
 import type { OCRProvider, LLMProviderConfig, ClassificationResult } from '@idswyft/shared';
-import { getCountryFormat, findLowConfidenceFields, extractFieldsWithLLM, mergeLLMResults, classifyDocument, isLikelyUkDl } from '@idswyft/shared';
+import { getCountryFormat, findLowConfidenceFields, extractFieldsWithLLM, mergeLLMResults, classifyDocument, isLikelyUkDl, isLikelyKenyanDocument } from '@idswyft/shared';
 import { OCRData } from '../../types/index.js';
 import { logger } from '@/utils/logger.js';
 import { DriversLicenseExtractor } from './extractors/DriversLicenseExtractor.js';
@@ -85,6 +85,12 @@ export class PaddleOCRProvider implements OCRProvider {
     if (!country && isLikelyUkDl(result.text)) {
       country = 'GB';
       logger.info('Auto-detected UK driving licence (no issuing country supplied)');
+    }
+    // Kenyan documents have no MRZ on the legacy card; detect them from the state
+    // header so the KE registry runs. A caller-supplied country always wins.
+    if (!country && isLikelyKenyanDocument(result.text)) {
+      country = 'KE';
+      logger.info('Auto-detected Kenyan document (no issuing country supplied)');
     }
 
     // Language awareness: log when non-Latin script detected

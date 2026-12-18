@@ -13,6 +13,7 @@
  * Returns typed extraction results matching the backend's type contracts.
  */
 
+import { ocrMrzStrip, ocrMrzLines } from '@/services/mrzStripOcr.js';
 import express, { Request, Response } from 'express';
 import multer from 'multer';
 import sharp from 'sharp';
@@ -24,11 +25,13 @@ import { extractMRZFromText, detectMRZInText, alpha3ToAlpha2 } from '@/services/
 import {
   createLivenessProvider, verifyHeadTurnLiveness,
   HeadTurnLivenessMetadataSchema,
-  SharpTamperDetector, DocumentZoneValidator,
+  SharpTamperDetector, DocumentZoneValidator, analyzeRecapture, analyzeSubstitution,
   createDeepfakeDetector,
   // French MRZ-merge path (Piece C, ported from the Preuvid fork, gated to
   // French documents). isFrenchIdDocument is the gate; the rest is the merge.
   isFrenchIdDocument, readMrzFromText, mergeMrzIntoOcr, capUncheckedConfidences,
+  buildKenyanMrzReport, classifyKenyanDocument, buildKenyaTd1BackResult, readKenyaTd1,
+  refineKenyanNationalId, kenyanBackTextScore, isLikelyKenyanDocument, readKenyaLegacyMrz, buildKenyaLegacyBackResult,
 } from '@idswyft/shared';
 import type { MrzReading } from '@idswyft/shared';
 import type {
@@ -216,6 +219,15 @@ router.post('/front', upload.single('file'), async (req: Request, res: Response)
     const imageBuffer = oriented.buffer;
     const ocrData = oriented.ocr;
 
+    // Kenyan national ID: run the deterministic second pass over the raw text once more, now
+    // that the orientation search has settled on the final reading. The generic reader mixes up
+    // this card's label-above-value layout (leaked labels in the name, a truncated "ID NUMBE"
+    // label, a date on the line after its label); this pass only repairs those.
+    if (ocrData?.raw_text && ocrData.detected_document_type !== 'passport'
+        && (issuingCountry === 'KE' || ocrData.issuing_country === 'KE' || isLikelyKenyanDocument(ocrData.raw_text))) {
+      refineKenyanNationalId(ocrData as any, ocrData.raw_text);
+    }
+
     // NOTE: average confidence is computed further below, after MRZ enrichment —
     // MRZ-sourced fields contribute their own scores and must be counted.
 
@@ -226,7 +238,7 @@ router.post('/front', upload.single('file'), async (req: Request, res: Response)
     let faceAge: number | undefined;
     let faceGender: string | undefined;
     try {
-      const faceResult = await faceRecognitionService.detectFaceFromBuffer(imageBuffer);
+      const faceResult = await faceRecognitionService.detectDocumentFaceFromBuffer(imageBuffer);
       if (faceResult) {
         faceConfidence = faceResult.confidence;
         faceEmbedding = Array.from(faceResult.embedding);
@@ -241,6 +253,14 @@ router.post('/front', upload.single('file'), async (req: Request, res: Response)
     // 3. MRZ detection on front document
     let mrzFromFront: string[] | null = null;
     let detectedCountry = issuingCountry || null;
+    // What the OCR read from the printed zone, before any MRZ fills a gap: the Kenya
+    // check compares it against the MRZ, so it must not be the MRZ echoed back.
+    const printedBeforeMrz = {
+      name: ocrData?.name,
+      document_number: ocrData?.document_number,
+      date_of_birth: ocrData?.date_of_birth,
+      expiration_date: ocrData?.expiration_date,
+    };
     // Read the MRZ with the tolerant reader first, so the French gate can key on
     // its issuing state (FRA). French documents take the ported Preuvid merge
     // path (check-digit verification, printed-zone cross-check). Every other
@@ -353,13 +373,41 @@ router.post('/front', upload.single('file'), async (req: Request, res: Response)
           }
         }
       }
+
+      // Photocopy / screen-replay and portrait-substitution measurements (deterministic image
+      // statistics; the portal's fraud policy decides what each number means).
+      if (authenticity) {
+        try {
+          const recapture = await analyzeRecapture(imageBuffer);
+          authenticity.recapture = { risk: recapture.risk, reasons: recapture.reasons };
+          if (faceBoundingBox) {
+            const sub = await analyzeSubstitution(imageBuffer, faceBoundingBox);
+            if (sub) authenticity.substitution = { risk: sub.risk, reasons: sub.reasons };
+          }
+        } catch (err) {
+          logger.warn('Recapture/substitution analysis failed (non-blocking)', { error: err instanceof Error ? err.message : 'Unknown' });
+        }
+      }
     } catch (err) {
       logger.warn('Tamper/zone detection failed (non-blocking)', {
         error: err instanceof Error ? err.message : 'Unknown',
       });
     }
 
+    // Kenya: ICAO check digits, Kenya rules and printed-vs-MRZ cross-check
+    const kenyaMrz = buildKenyanMrzReport(ocrData?.raw_text, printedBeforeMrz, detectedCountry);
+    if (ocrData && ocrData.raw_text) {
+      const variant = classifyKenyanDocument(ocrData.raw_text);
+      if (variant) ocrData.ke_card_variant = variant;
+    }
+    if (kenyaMrz) {
+      logger.info('Kenya MRZ evaluation', {
+        format: kenyaMrz.format, verdict: kenyaMrz.verdict, failed: kenyaMrz.failed_codes,
+      });
+    }
+
     const result: FrontExtractionResult = {
+      ...(kenyaMrz ? { mrz_checks: kenyaMrz } : {}),
       ocr: {
         full_name: ocrData?.name || '',
         date_of_birth: ocrData?.date_of_birth || '',
@@ -407,7 +455,7 @@ router.post('/back', upload.single('file'), async (req: Request, res: Response) 
       return res.status(400).json({ success: false, error: 'Image file is required (field: "file")' });
     }
 
-    const imageBuffer = req.file.buffer;
+    let imageBuffer = req.file.buffer;
 
     // 1. Barcode/PDF417 scanning from buffer
     let barcodeData;
@@ -415,6 +463,26 @@ router.post('/back', upload.single('file'), async (req: Request, res: Response) 
       barcodeData = await barcodeService.scanBackOfIdFromBuffer(imageBuffer);
     } catch {
       barcodeData = null;
+    }
+
+    // 1b. Upside-down photos. When nothing was decoded and the text reads like noise (a card held
+    // the wrong way up gives almost no recognisable label), read the image turned 180 degrees and
+    // keep that reading only if it looks clearly more like a card. Both readings are plain OCR
+    // text; the choice is a fixed count of printed labels, so the same image gives the same result.
+    // (The OCR fallback can fill pdf417_data from garbled text, so that field does not mean a real
+    // barcode was decoded; the text score and the country are what decide whether to retry.)
+    const askedCountry = (req.body?.issuing_country as string | undefined) || undefined;
+    if ((!askedCountry || askedCountry === 'KE') && !barcodeData?.barcode_data && kenyanBackTextScore(barcodeData?.raw_text) < 2) {
+      try {
+        const turned = await sharp(imageBuffer).rotate(180).toBuffer();
+        const alt = await barcodeService.scanBackOfIdFromBuffer(turned);
+        const before = kenyanBackTextScore(barcodeData?.raw_text), after = kenyanBackTextScore(alt?.raw_text);
+        if (after >= 2 && after > before) {
+          logger.info('Back image read upside-down; using the 180-degree reading', { before, after });
+          barcodeData = alt;
+          imageBuffer = turned;
+        }
+      } catch { /* keep the first reading */ }
     }
 
     // 2. Build QR payload from barcode data
@@ -539,12 +607,77 @@ router.post('/back', upload.single('file'), async (req: Request, res: Response) 
       } : null);
     }
 
-    const result: BackExtractionResult = {
+    // Kenyan ID back: a TD1 zone whose damaged OCR the generic parser cannot use. The
+    // dedicated reader verifies each field by its check digit and replaces the payload,
+    // so the existing gates and cross-validation compare real values.
+    // The general back OCR cannot emit `<` and often loses line 1 (the ID number). When this
+    // looks like a Kenyan back and the first pass could not confirm the number, read the
+    // machine-readable strip again with an A-Z/0-9/< whitelist. Text only; the reader decides.
+    let tdText = rawText;
+    const firstPass = readKenyaTd1(rawText);
+    // No barcode was decoded, so this is either a machine-readable-zone back or an unreadable one.
+    // Reading the zone line by line is cheap and only ever yields a Kenyan result if the lines
+    // really are a Kenyan TD1 (KEN, check digits), so it is safe to try on any such back.
+    const noBarcode = !barcodeData?.pdf417_data?.parsed_data || Object.keys(barcodeData.pdf417_data.parsed_data).length === 0;
+    const looksKenyan = backIssuingCountry === 'KE' || /KENYA|JAMHURI|KITAMBULISHO/i.test(rawText) || !!firstPass || noBarcode;
+    const confirmed = (r: ReturnType<typeof readKenyaTd1>) => !!r && r.document_number_check === 'verified' && !!r.name_line && r.valid;
+    // The older card has its own zone layout (no KEN on line 2). "Confirmed" there means both
+    // dates passed their check digits and the ID number and name line were read.
+    // The name line is the part the camera damages most, and the engine cannot tell a damaged
+    // reading from a good one (it does not know the front's name), so the whole-strip pass
+    // always runs for this card type to add its readings of that line.
+    const legacyConfirmed = (_text: string) => false;
+    if (looksKenyan && !confirmed(firstPass) && !legacyConfirmed(rawText)) {
+      // Read each machine-readable line on its own with a character set that fits it; fall back
+      // to the whole-strip read if the three lines cannot be located.
+      const linesText = await ocrMrzLines(imageBuffer);
+      let candidate = linesText ? linesText + '\n' + rawText : rawText;
+      let second = readKenyaTd1(candidate);
+      let usedStrip = false;
+      if (!confirmed(second) && !legacyConfirmed(candidate)) {
+        const stripText = await ocrMrzStrip(imageBuffer);
+        if (stripText) {
+          if (readKenyaLegacyMrz(candidate) || readKenyaLegacyMrz(stripText)) {
+            // Older card: the per-line read is the better source for the digit lines, so it stays
+            // first; the strip read is added after it for its extra readings of the name line.
+            candidate = candidate + '\n' + stripText; usedStrip = true;
+          } else {
+            const alt = readKenyaTd1(stripText + '\n' + candidate);
+            if (confirmed(alt) || !second) { candidate = stripText + '\n' + candidate; second = alt; usedStrip = true; }
+          }
+        }
+      }
+      logger.info('Kenya back MRZ re-read', {
+        firstNumber: firstPass?.document_number_check ?? 'none',
+        lineReadFound: !!linesText,
+        usedStripFallback: usedStrip,
+        finalNumber: second?.document_number_check ?? 'none',
+        datesVerified: second?.valid ?? false,
+      });
+      if (second || readKenyaLegacyMrz(candidate)) tdText = candidate;
+    }
+    const kenyaBack = buildKenyaTd1BackResult(tdText) ?? buildKenyaLegacyBackResult(tdText);
+    if (kenyaBack) {
+      finalQrPayload = kenyaBack.qr_payload as typeof finalQrPayload;
+      mrzForGate = kenyaBack.mrz_result as typeof mrzForGate;
+      barcodeFormat = kenyaBack.barcode_format;
+      hasMrz = true;
+      logger.info('Kenya TD1 back read', {
+        unverifiedFields: kenyaBack.qr_payload.mrz_unverified_fields || 'none',
+        hasNumber: !!kenyaBack.qr_payload.id_number,
+        hasNameLine: !!kenyaBack.qr_payload.mrz_name_line,
+      });
+    }
+
+    const result: BackExtractionResult & { raw_text?: string } = {
       qr_payload: finalQrPayload,
       mrz_result: mrzForGate,
       barcode_format: barcodeFormat,
       raw_barcode_data: barcodeData?.pdf417_data?.raw_data || barcodeData?.barcode_data || null,
     };
+    // Only the developer Test console asks for the OCR text (to inspect a new card
+    // layout). The verification pipeline never sets this, so it is never persisted.
+    if (req.body?.include_text === 'true') result.raw_text = rawText;
 
     logger.info('Back extraction complete', {
       elapsedMs: Date.now() - start,
@@ -617,6 +750,7 @@ router.post('/live', upload.single('file'), async (req: Request, res: Response) 
     // 2. Liveness detection: head-turn (active) or passive
     let livenessScore = 0;
     let livenessPassed = false;
+    let livenessChecks: Array<{ name: string; passed: boolean; detail?: string }> | undefined;
 
     if (headTurnMetadata) {
       try {
@@ -628,6 +762,7 @@ router.post('/live', upload.single('file'), async (req: Request, res: Response) 
         const memAfter = faceRecognitionService.tensorMemory();
         livenessScore = headTurnResult.score;
         livenessPassed = headTurnResult.passed;
+        livenessChecks = Object.entries(headTurnResult.checks).map(([name, c]) => ({ name, passed: c.passed, detail: c.detail }));
         logger.info('Head-turn liveness verification complete', {
           score: livenessScore.toFixed(3),
           passed: livenessPassed,
@@ -686,6 +821,7 @@ router.post('/live', upload.single('file'), async (req: Request, res: Response) 
       face_confidence: faceConfidence,
       liveness_passed: livenessPassed,
       liveness_score: livenessScore,
+      ...(livenessChecks && { liveness_checks: livenessChecks }),
       deepfake_check,
       face_age: liveFaceAge,
       face_gender: liveFaceGender,

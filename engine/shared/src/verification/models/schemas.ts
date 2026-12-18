@@ -10,6 +10,8 @@ export const RejectionReason = {
   BACK_BARCODE_NOT_FOUND: 'BACK_BARCODE_NOT_FOUND',
   BACK_MRZ_CHECKSUM_FAILED: 'BACK_MRZ_CHECKSUM_FAILED',
   BACK_MRZ_BARCODE_MISMATCH: 'BACK_MRZ_BARCODE_MISMATCH',
+  BACK_MRZ_ISSUER_MISMATCH: 'BACK_MRZ_ISSUER_MISMATCH',
+  MRZ_VALIDATION_FAILED: 'MRZ_VALIDATION_FAILED',
   CROSS_VALIDATION_FAILED: 'CROSS_VALIDATION_FAILED',
   DOCUMENT_EXPIRED: 'DOCUMENT_EXPIRED',
   LIVENESS_FAILED: 'LIVENESS_FAILED',
@@ -19,6 +21,10 @@ export const RejectionReason = {
   AML_POTENTIAL_MATCH: 'AML_POTENTIAL_MATCH',
   DOCUMENT_TAMPERED: 'DOCUMENT_TAMPERED',
   DEEPFAKE_DETECTED: 'DEEPFAKE_DETECTED',
+  DOCUMENT_SYNTHETIC: 'DOCUMENT_SYNTHETIC',
+  DOCUMENT_LAYOUT_INVALID: 'DOCUMENT_LAYOUT_INVALID',
+  DOCUMENT_COPY_DETECTED: 'DOCUMENT_COPY_DETECTED',
+  PORTRAIT_SUBSTITUTED: 'PORTRAIT_SUBSTITUTED',
   VOICE_MATCH_FAILED: 'VOICE_MATCH_FAILED',
   VOICE_CHALLENGE_FAILED: 'VOICE_CHALLENGE_FAILED',
 } as const;
@@ -31,6 +37,8 @@ const RejectionReasonEnum = z.enum([
   'BACK_BARCODE_NOT_FOUND',
   'BACK_MRZ_CHECKSUM_FAILED',
   'BACK_MRZ_BARCODE_MISMATCH',
+  'BACK_MRZ_ISSUER_MISMATCH',
+  'MRZ_VALIDATION_FAILED',
   'CROSS_VALIDATION_FAILED',
   'DOCUMENT_EXPIRED',
   'LIVENESS_FAILED',
@@ -40,6 +48,10 @@ const RejectionReasonEnum = z.enum([
   'AML_POTENTIAL_MATCH',
   'DOCUMENT_TAMPERED',
   'DEEPFAKE_DETECTED',
+  'DOCUMENT_SYNTHETIC',
+  'DOCUMENT_LAYOUT_INVALID',
+  'DOCUMENT_COPY_DETECTED',
+  'PORTRAIT_SUBSTITUTED',
   'VOICE_MATCH_FAILED',
   'VOICE_CHALLENGE_FAILED',
 ]);
@@ -79,6 +91,10 @@ const DocumentAuthenticitySchema = z.object({
   isAuthentic: z.boolean(),
   ganScore: z.number().min(0).max(1).optional(),
   zoneScore: z.number().min(0).max(1).optional(),
+  /** Photocopy / screen-replay risk, 0 (genuine) to 1 (copy). Tambua eKYC addition. */
+  recapture: z.object({ risk: z.number().min(0).max(1), reasons: z.array(z.string()).optional() }).optional(),
+  /** Portrait-substitution risk, 0 (genuine) to 1 (pasted). Tambua eKYC addition. */
+  substitution: z.object({ risk: z.number().min(0).max(1), reasons: z.array(z.string()).optional() }).optional(),
 }).optional();
 
 // --- Front Extraction Result ---
@@ -91,6 +107,19 @@ export const FrontExtractionResultSchema = z.object({
   authenticity: DocumentAuthenticitySchema,
   face_age: z.number().optional(),
   face_gender: z.string().optional(),
+  /** Kenya MRZ report (ICAO check digits, Kenya rules, printed-vs-MRZ). Tambua eKYC addition. */
+  mrz_checks: z.object({
+    format: z.string(),
+    document_code: z.string(),
+    verdict: z.enum(['PASS', 'REVIEW', 'REJECT']),
+    checks: z.array(z.object({
+      code: z.string(),
+      severity: z.enum(['reject', 'review']),
+      passed: z.boolean(),
+      detail: z.string(),
+    })),
+    failed_codes: z.array(z.string()),
+  }).optional(),
 });
 
 export type FrontExtractionResult = z.infer<typeof FrontExtractionResultSchema>;
@@ -166,6 +195,12 @@ export const LiveCaptureResultSchema = z.object({
   face_confidence: confidence,
   liveness_passed: z.boolean(),
   liveness_score: confidence,
+  /** Per-check outcome of the head-turn liveness test (numbers only, no identity data). */
+  liveness_checks: z.array(z.object({
+    name: z.string(),
+    passed: z.boolean(),
+    detail: z.string().optional(),
+  })).optional(),
   deepfake_check: z.object({
     isReal: z.boolean(),
     realProbability: z.number().min(0).max(1),
@@ -268,11 +303,14 @@ export function applyPassportOverride(flow: FlowConfig, detectedDocType?: string
 }
 
 /**
- * Country/document pairs whose card has no machine-readable back (no PDF417 or MRZ)
- * and therefore nothing to cross-validate against the front.
- * Tambua eKYC addition: Kenyan national ID cards.
+ * Countries whose national ID card is treated as single-sided regardless of the journey
+ * chosen. Deliberately EMPTY: the journey the developer or tester picks is followed
+ * exactly. Kenya was listed here earlier, which silently dropped the back-of-ID step
+ * from "front and back" journeys; the back scan accepts a back without a barcode or MRZ
+ * (it reads the printed text and an unreadable back is only a REVIEW), so nothing
+ * requires skipping it. To make a country single-sided again, add its alpha-2 code.
  */
-const SINGLE_SIDED_NATIONAL_ID_COUNTRIES = new Set(['KE']);
+const SINGLE_SIDED_NATIONAL_ID_COUNTRIES = new Set<string>();
 
 /**
  * Extends applyPassportOverride: also skips the back-document step for national ID
@@ -356,8 +394,10 @@ export interface SessionState {
   back_extraction: BackExtractionResult | null;
   cross_validation: CrossValidationResult | null;
   face_match: FaceMatchResult | null;
-  liveness: { passed: boolean; score: number } | null;
+  liveness: { passed: boolean; score: number; checks?: Array<{ name: string; passed: boolean; detail?: string }> } | null;
   deepfake_check: { isReal: boolean; realProbability: number; fakeProbability: number } | null;
+  /** Fraud-control results for this session (see fraudPolicy.ts). */
+  fraud_findings?: Array<{ control: string; risk: number; detail: string; action: 'pass' | 'review' | 'reject'; review_at: number | null; reject_at: number | null }> | null;
   aml_screening: AMLScreeningSessionResult | null;
   age_estimation: AgeEstimationResult | null;
   velocity_analysis: VelocityAnalysisResult | null;

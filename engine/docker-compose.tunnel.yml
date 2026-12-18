@@ -1,0 +1,27 @@
+# Optional HTTPS tunnel so phones can reach the stack (mobile cameras need HTTPS).
+# Cloudflare "quick tunnel": free, no account, random *.trycloudflare.com address that
+# changes every start. The Test console finds the address on its own (it asks the
+# tunnel for its hostname), so nothing needs configuring.
+#
+# This makes your stack reachable from the public internet while it runs, including the
+# portal login page. Development and short test sessions only. Stop it when done:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml \
+#     -f docker-compose.tunnel.yml --profile tunnel stop tunnel
+#
+# Start:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml \
+#     -f docker-compose.tunnel.yml --profile tunnel up -d
+services:
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: "no"
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://frontend:8080
+    depends_on:
+      - frontend
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+  api:
+    environment:
+      TUNNEL_METRICS_URL: http://tunnel:2000

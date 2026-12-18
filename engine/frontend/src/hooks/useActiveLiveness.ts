@@ -60,6 +60,9 @@ export interface UseActiveLivenessReturn {
 const DEFAULT_CHALLENGE_TIMEOUT = 35000;
 const TURN_HOLD_MS = 3000;         // hold turn for 3s — user needs time to turn head ≥12°
 const RETURN_HOLD_MS = 3000;       // hold center for 3s — unhurried return
+/** While the scored turn / return is in progress, record a frame this often. The server
+ *  judges the best-supported frame, so a slow or late turn is not missed by one timer. */
+const BURST_INTERVAL_MS = 400;
 
 const VIRTUAL_CAMERA_REGEX = /obs|virtual|manycam|snap camera|fake|xsplit|streamlabs/i;
 
@@ -69,11 +72,16 @@ function pickRandomDirection(): ChallengeDirection {
   return Math.random() < 0.5 ? 'left' : 'right';
 }
 
-function getInstructionForPhase(phase: LivenessPhase, direction: ChallengeDirection): string {
+function getInstructionForPhase(phase: LivenessPhase, direction: ChallengeDirection, turnIndex: number): string {
+  const side = direction.toUpperCase();
   switch (phase) {
     case 'ready': return 'Position your face in the oval';
-    case 'turn': return direction === 'left' ? 'Slowly turn your head left' : 'Slowly turn your head right';
-    case 'return_center': return 'Now look straight ahead';
+    // Two turns, in opposite directions. Saying so out loud matters: repeating the first
+    // direction on the second turn is the most common way to fail the check.
+    case 'turn': return turnIndex === 0
+      ? `Step 1 of 2: slowly turn your head to your ${side}`
+      : `Step 2 of 2: now the OTHER way. Slowly turn your head to your ${side}`;
+    case 'return_center': return 'Now look straight ahead and hold still';
     case 'capturing': return 'Hold still — capturing...';
     case 'completed': return 'Liveness check passed!';
     case 'failed': return 'Liveness check failed. Tap to retry.';
@@ -129,6 +137,9 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
   const animFrameRef = useRef(0);
   const turnDelayRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const turnCountRef = useRef(0);
+  // Which of the two turns is on screen (0 = first, unscored; 1 = second, scored). State, so the
+  // wording updates; the ref above is what the frame logic reads.
+  const [turnIndex, setTurnIndex] = useState(0);
   const scoredDirectionRef = useRef<ChallengeDirection>('left');
 
   // Keep phaseRef in sync
@@ -157,6 +168,7 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
     const startChallenge = () => {
       framesRef.current = [];
       turnCountRef.current = 0;
+      setTurnIndex(0);
       const firstDir = pickRandomDirection();
       scoredDirectionRef.current = firstDir === 'left' ? 'right' : 'left';
       setDirection(firstDir);
@@ -191,6 +203,18 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
 
     let running = true;
 
+    // Scored (second) turn only: record a burst of frames while the user turns.
+    const burst = turnCountRef.current === 1
+      ? setInterval(() => {
+          if (!running) return;
+          framesRef.current.push({
+            frame_base64: captureFrameAsBase64(videoElement, canvasElement),
+            timestamp: performance.now(),
+            phase: 'turn_sample',
+          });
+        }, BURST_INTERVAL_MS)
+      : undefined;
+
     const timer = setTimeout(() => {
       if (!running) return;
 
@@ -220,6 +244,7 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
       running = false;
       clearTimeout(timer);
       clearTimeout(timeoutTimer);
+      if (burst) clearInterval(burst);
     };
   }, [phase, videoElement, canvasElement, challengeTimeoutMs]);
 
@@ -228,6 +253,18 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
     if (phase !== 'return_center' || !videoElement || !canvasElement) return;
 
     let running = true;
+
+    // Scored return only: record the user coming back to centre.
+    const burst = turnCountRef.current === 1
+      ? setInterval(() => {
+          if (!running) return;
+          framesRef.current.push({
+            frame_base64: captureFrameAsBase64(videoElement, canvasElement),
+            timestamp: performance.now(),
+            phase: 'return_sample',
+          });
+        }, BURST_INTERVAL_MS)
+      : undefined;
 
     const timer = setTimeout(() => {
       if (!running) return;
@@ -250,6 +287,7 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
           phase: 'turn_start',
         });
         turnCountRef.current = 1;
+        setTurnIndex(1);
         setDirection(scoredDirectionRef.current);
         // Brief pause before second turn instruction
         turnDelayRef.current = setTimeout(() => {
@@ -267,6 +305,7 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
       running = false;
       clearTimeout(timer);
       clearTimeout(turnDelayRef.current);
+      if (burst) clearInterval(burst);
     };
   }, [phase, videoElement, canvasElement]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -321,6 +360,7 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
   const retry = useCallback(() => {
     framesRef.current = [];
     turnCountRef.current = 0;
+    setTurnIndex(0);
     challengeStartRef.current = 0;
     returnStartRef.current = 0;
     setDirection(pickRandomDirection());
@@ -340,7 +380,7 @@ export function useActiveLiveness(options: UseActiveLivenessOptions): UseActiveL
   return {
     phase,
     direction,
-    instruction: getInstructionForPhase(phase, direction),
+    instruction: getInstructionForPhase(phase, direction, turnIndex),
     progress,
     faceDetected: true,  // No client-side detection — always true when camera is active
     currentYaw: 0,       // No client-side yaw estimation

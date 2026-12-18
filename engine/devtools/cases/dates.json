@@ -1,0 +1,24 @@
+[
+  {
+    "id": "iso-dates-ocr-endpoint",
+    "description": "yyyy-mm-dd dates must be read whole (regression: 1990-05-15 once became 2015-05-90)",
+    "image": "images/sample-document.png",
+    "endpoint": "ocr",
+    "document_type": "auto",
+    "expect": {
+      "date_of_birth": "1990-05-15",
+      "expiration_date": "2031-08-20"
+    }
+  },
+  {
+    "id": "iso-dates-front-endpoint",
+    "description": "Same ISO-date regression through the full front pipeline",
+    "image": "images/sample-document.png",
+    "endpoint": "front",
+    "document_type": "auto",
+    "expect": {
+      "ocr.date_of_birth": "1990-05-15",
+      "ocr.expiration_date": "2031-08-20"
+    }
+  }
+]

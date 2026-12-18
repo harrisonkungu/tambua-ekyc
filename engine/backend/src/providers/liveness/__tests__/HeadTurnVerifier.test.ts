@@ -401,3 +401,103 @@ describe('HeadTurnVerifier', () => {
     });
   });
 });
+
+// ─── Burst capture (best frame in the turn / return window) ─────────────
+
+describe('HeadTurnVerifier burst frames', () => {
+  const F = (timestamp: number, phase: AnalysisFrame['phase']): AnalysisFrame => ({ frame_base64: FAKE_FRAME_BASE64, timestamp, phase });
+
+  /** Frames in the order the client records them; `turn`/`ret` are the burst yaws. */
+  function burst(turn: number[], ret: number[], direction: 'left' | 'right' = 'left') {
+    const frames: AnalysisFrame[] = [
+      F(1000, 'turn1_start'), F(4000, 'turn1_peak'), F(7000, 'turn1_return'), F(8200, 'turn_start'),
+      ...turn.map((_, i) => F(8600 + i * 400, 'turn_sample')),
+      F(11200, 'turn_peak'),
+      ...ret.map((_, i) => F(11600 + i * 400, 'return_sample')),
+      F(14200, 'turn_return'),
+    ];
+    return makeMetadata({ frames, challenge_direction: direction });
+  }
+  /** detections aligned with burst(): warmups, start, turn samples, snapshot peak, return samples, snapshot return */
+  const dets = (start: number, turn: number[], snapPeak: number, ret: number[], snapReturn: number, opts: { missing?: number[] } = {}) => {
+    const ys = [0, 0, 0, start, ...turn, snapPeak, ...ret, snapReturn];
+    return ys.map((y, i) => (opts.missing?.includes(i) ? null : makeFaceDetection({ yaw: y })));
+  };
+
+  it('passes when the timer snapshot missed the turn but the burst caught it (the real-world failure)', async () => {
+    // Snapshot at the 3s mark reads 1.3 degrees (user was late); the burst reached 18.
+    const turn = [0, 2, 6, 11, 16, 18, 15];
+    const ret = [10, 4, 1];
+    const r = await verifyHeadTurnLiveness(burst(turn, ret), createMockFaceService(dets(0, turn, 1.3, ret, 1)));
+    expect(r.checks.head_turn_detected.passed).toBe(true);
+    expect(r.checks.correct_direction.passed).toBe(true);
+    expect(r.checks.return_to_center.passed).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('works for a right turn (negative yaw)', async () => {
+    const turn = [0, -3, -9, -16, -19];
+    const ret = [-8, -2];
+    const r = await verifyHeadTurnLiveness(burst(turn, ret, 'right'), createMockFaceService(dets(0, turn, -1, ret, -1)));
+    expect(r.passed).toBe(true);
+  });
+
+  it('still fails a static face: a photo does not move even when many frames are sent', async () => {
+    const turn = [0, 0.5, -0.4, 0.3, 0.2, 0.1];
+    const ret = [0, 0.2, -0.1];
+    const r = await verifyHeadTurnLiveness(burst(turn, ret), createMockFaceService(dets(0, turn, 0.4, ret, 0.1)));
+    expect(r.checks.head_turn_detected.passed).toBe(false);
+    expect(r.passed).toBe(false);
+  });
+
+  it('still fails a turn in the wrong direction', async () => {
+    const turn = [0, -4, -10, -16, -18];
+    const ret = [-6, -1];
+    const r = await verifyHeadTurnLiveness(burst(turn, ret, 'left'), createMockFaceService(dets(0, turn, -2, ret, 0)));
+    expect(r.checks.correct_direction.passed).toBe(false);
+  });
+
+  it('fails when the user never comes back to centre, even if one return frame is close', async () => {
+    const turn = [0, 8, 15, 19];
+    const ret = [18, 19, 17];
+    const r = await verifyHeadTurnLiveness(burst(turn, ret), createMockFaceService(dets(0, turn, 18, ret, 17)));
+    expect(r.checks.return_to_center.passed).toBe(false);
+  });
+
+  it('tolerates a missed face at the extreme of the turn when most frames have faces', async () => {
+    const turn = [0, 3, 9, 14, 17, 19, 16, 12];
+    const ret = [6, 2, 1];
+    // one missing detection (index of the 19-degree sample: 4 warm-up/start + 5)
+    const r = await verifyHeadTurnLiveness(burst(turn, ret), createMockFaceService(dets(0, turn, 12, ret, 1, { missing: [9] })));
+    expect(r.checks.face_present_all_frames.passed).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('fails when too many frames have no face', async () => {
+    const turn = [0, 3, 9, 14, 17];
+    const ret = [6, 2];
+    const r = await verifyHeadTurnLiveness(burst(turn, ret), createMockFaceService(dets(0, turn, 12, ret, 1, { missing: [5, 6, 7, 8] })));
+    expect(r.checks.face_present_all_frames.passed).toBe(false);
+  });
+
+  it('fails when the start frame has no face (burst clients)', async () => {
+    const turn = [0, 3, 9, 14, 17];
+    const ret = [6, 2];
+    const r = await verifyHeadTurnLiveness(burst(turn, ret), createMockFaceService(dets(0, turn, 12, ret, 1, { missing: [3] })));
+    expect(r.checks.face_present_all_frames.passed).toBe(false);
+  });
+
+  it('a legacy 6-frame client keeps the strict every-frame face rule', async () => {
+    const d = [0, 0, 0, 0, 20, 2].map((y, i) => (i === 1 ? null : makeFaceDetection({ yaw: y })));
+    const r = await verifyHeadTurnLiveness(makeMetadata(), createMockFaceService(d));
+    expect(r.checks.face_present_all_frames.passed).toBe(false);
+  });
+
+  it('accepts the new frame phases and up to 40 frames in the metadata schema', async () => {
+    const { HeadTurnLivenessMetadataSchema } = await import('@idswyft/shared');
+    const many = Array.from({ length: 40 }, (_, i) => F(i * 100, i % 2 ? 'turn_sample' : 'return_sample'));
+    expect(HeadTurnLivenessMetadataSchema.safeParse({ ...makeMetadata(), frames: many }).success).toBe(true);
+    expect(HeadTurnLivenessMetadataSchema.safeParse({ ...makeMetadata(), frames: [...many, F(5000, 'turn_sample')] }).success).toBe(false);
+  });
+});
+

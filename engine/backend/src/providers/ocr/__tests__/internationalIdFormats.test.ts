@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getCountryFormat, validateIdNumber, INTERNATIONAL_ID_FORMATS } from '@idswyft/shared';
+import { getCountryFormat, validateIdNumber, INTERNATIONAL_ID_FORMATS, isLikelyKenyanDocument, refineKenyanNationalId } from '@idswyft/shared';
 
 describe('International ID Format Registry', () => {
   describe('getCountryFormat', () => {
@@ -168,5 +168,142 @@ describe('International ID Format Registry', () => {
       expect(matches(fr!.field_labels.name, 'Nom')).toBe(true);
       expect(matches(fr!.field_labels.date_of_birth, 'date de naissance')).toBe(true);
     });
+  });
+});
+
+describe('isLikelyKenyanDocument', () => {
+  it('detects the English state header', () => {
+    expect(isLikelyKenyanDocument('REPUBLIC OF KENYA\nFULL NAMES\nWANJIKU KAMAU')).toBe(true);
+  });
+
+  it('detects the Swahili state header, ignoring case and spacing', () => {
+    expect(isLikelyKenyanDocument('Jamhuri   ya Kenya\nKITAMBULISHO')).toBe(true);
+  });
+
+  it('does not fire on other documents or empty input', () => {
+    expect(isLikelyKenyanDocument('REPUBLIC OF UGANDA\nNATIONAL ID')).toBe(false);
+    expect(isLikelyKenyanDocument('CALIFORNIA DRIVER LICENSE')).toBe(false);
+    expect(isLikelyKenyanDocument('Kenya Airways boarding pass')).toBe(false);
+    expect(isLikelyKenyanDocument('')).toBe(false);
+    expect(isLikelyKenyanDocument(null)).toBe(false);
+  });
+});
+
+describe('refineKenyanNationalId (Maisha-card layouts)', () => {
+  // Synthetic text shaped like a real Maisha card's OCR output; the numbers are invented.
+  const MAISHA = [
+    'JAMHURIYA KENYA KITAMBULISHO CHA TAIFA',
+    'REPUBLIC OF KENYA NATIONAL IDENTITY CARD',
+    'SURNAME', 'DOE', ' GIVEN NAME JANE WANJIRU',
+    'MALE SEX NATIONALITY DATE OF BIRTH',
+    'KEN 01.02.1990',
+    'PLACE OF BIRTH', 'NAIROBI',
+    ' ID NUMBER 12345678 Maisha DATE OF EXPIRY 21.03. 2035 NAMBA',
+    'PLACE OF ISSUE', 'NAIROBI',
+  ].join('\n');
+
+  it('fills id number, spaced expiry date and nationality when the label matcher missed them', () => {
+    const o: any = { nationality: 'OF BIRTH' };
+    refineKenyanNationalId(o, MAISHA);
+    expect(o).toMatchObject({ document_number: '12345678', expiration_date: '2035-03-21', nationality: 'KEN' });
+  });
+
+  it('never overwrites plausible values already extracted', () => {
+    const o: any = { document_number: '99999999', expiration_date: '2030-01-01', nationality: 'KENYAN' };
+    refineKenyanNationalId(o, MAISHA);
+    expect(o).toMatchObject({ document_number: '99999999', expiration_date: '2030-01-01', nationality: 'KENYAN' });
+  });
+
+  it('does not read the 9-digit serial number as the ID number', () => {
+    const o: any = {};
+    refineKenyanNationalId(o, 'SERIAL NUMBER 123456789\nDATE OF BIRTH 01.02.1990');
+    expect(o.document_number).toBeUndefined();
+  });
+
+  it('rejects impossible dates and does not confuse KENYA with KEN', () => {
+    const o: any = {};
+    refineKenyanNationalId(o, 'REPUBLIC OF KENYA\nDATE OF EXPIRY 31.02.2035');
+    expect(o.expiration_date).toBeUndefined();
+    expect(o.nationality).toBeUndefined();
+  });
+
+  it('clears a label-fragment nationality when no value can be found', () => {
+    const o: any = { nationality: 'OF BIRTH' };
+    refineKenyanNationalId(o, 'REPUBLIC OF KENYA');
+    expect(o.nationality).toBeUndefined();
+  });
+
+  it('is a no-op without text', () => {
+    const o: any = { nationality: 'OF BIRTH' };
+    refineKenyanNationalId(o, undefined);
+    expect(o.nationality).toBe('OF BIRTH');
+  });
+
+  it('detects the joined Swahili header JAMHURIYA KENYA', () => {
+    expect(isLikelyKenyanDocument('JAMHURIYA KENYA KITAMBULISHO CHA TAIFA')).toBe(true);
+  });
+});
+
+describe('refineKenyanNationalId: inconsistent reads of the same card', () => {
+  // Synthetic text shaped like the failure cases seen on a real card; numbers and names invented.
+  const TEXT = [
+    'JAMHURIYA KENYA KITAMBULISHO CHA TAIFA',
+    'REPUBLIC OF KENYA NATIONAL IDENTITY CARD',
+    'SURNAME', 'DOE',
+    ' GIVEN NAME JANE WANJIRU',
+    'MALE SEX NATIONALITY DATE OF BIRTH',
+    'KEN 20.06.1996',
+    'PLACE OF BIRTH', 'NAIROBI',
+    ' ID NUMBER 12345678 Maisha DATE OF EXPIRY 21.03. 2035 NAMBA',
+    'PLACE OF ISSUE', 'NAIROBI',
+  ].join('\n');
+
+  it('removes a neighbouring word glued to the ID number', () => {
+    const o: any = { document_number: '12345678Maisha' };
+    refineKenyanNationalId(o, TEXT);
+    expect(o.document_number).toBe('12345678');
+  });
+
+  it('strips leaked labels from the name and rebuilds it from the SURNAME/GIVEN NAME lines', () => {
+    const o: any = { name: 'PLACE OF BIRTH DOE', full_name: 'PLACE OF BIRTH DOE' };
+    refineKenyanNationalId(o, TEXT);
+    expect(o.name).toBe('JANE WANJIRU DOE');
+    expect(o.full_name).toBe('JANE WANJIRU DOE');
+  });
+
+  it('leaves a clean name alone', () => {
+    const o: any = { name: 'JANE WANJIRU DOE' };
+    refineKenyanNationalId(o, TEXT);
+    expect(o.name).toBe('JANE WANJIRU DOE');
+  });
+
+  it('keeps a two-word name that merely loses a label', () => {
+    const o: any = { name: 'JANE SEX DOE' };
+    refineKenyanNationalId(o, 'REPUBLIC OF KENYA');
+    expect(o.name).toBe('JANE DOE');
+  });
+
+  it('recovers a missing date of birth from the date after the DATE OF BIRTH label', () => {
+    const o: any = { expiration_date: '2035-03-21' };
+    refineKenyanNationalId(o, TEXT);
+    expect(o.date_of_birth).toBe('1996-06-20');
+  });
+
+  it('falls back to the only past date when the label and date are separated', () => {
+    const o: any = {};
+    refineKenyanNationalId(o, 'NATIONALITY KEN\n05.11.1988\nDATE OF EXPIRY 21.03.2035');
+    expect(o.date_of_birth).toBe('1988-11-05');
+  });
+
+  it('never invents a date of birth when several past dates compete', () => {
+    const o: any = {};
+    refineKenyanNationalId(o, '05.11.1988 and 02.02.2015 and DATE OF EXPIRY 21.03.2035');
+    expect(o.date_of_birth).toBeUndefined();
+  });
+
+  it('does not overwrite a date of birth that was already read', () => {
+    const o: any = { date_of_birth: '1990-01-01' };
+    refineKenyanNationalId(o, TEXT);
+    expect(o.date_of_birth).toBe('1990-01-01');
   });
 });
