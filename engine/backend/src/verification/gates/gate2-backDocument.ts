@@ -55,6 +55,17 @@ export function evaluateGate2(
     };
   }
 
+  // Kenya: a back-side MRZ must name Kenya as the issuing state (ICAO 9303 "KEN").
+  const backIssuer = back.mrz_result?.fields?.issuing_country;
+  if (issuingCountry?.toUpperCase() === 'KE' && backIssuer && backIssuer.toUpperCase() !== 'KEN') {
+    return {
+      passed: false,
+      rejection_reason: 'BACK_MRZ_ISSUER_MISMATCH',
+      rejection_detail: 'Back MRZ issuing state is not KEN for a document presented as Kenyan',
+      user_message: 'The back of your document does not match a Kenyan ID. Please make sure both images are of the same document.',
+    };
+  }
+
   // Check front MRZ vs back MRZ consistency
   if (front.mrz_from_front && front.mrz_from_front.length > 0 && back.mrz_result) {
     const frontMrzJoined = front.mrz_from_front.join('').replace(/[^A-Z0-9<]/g, '');

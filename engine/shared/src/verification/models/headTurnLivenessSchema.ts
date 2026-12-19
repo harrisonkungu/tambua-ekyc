@@ -11,6 +11,9 @@ export const AnalysisFrameSchema = z.object({
   phase: z.enum([
     'turn1_start', 'turn1_peak', 'turn1_return',
     'turn_start', 'turn_peak', 'turn_return',
+    // Burst samples recorded while the scored turn / return is in progress, so the
+    // verifier judges the best-supported frame and not one timer-driven snapshot.
+    'turn_sample', 'return_sample',
   ]),
   /** RGB value (legacy -- optional, not required for head-turn) */
   color_rgb: z.tuple([z.number(), z.number(), z.number()]).optional(),
@@ -25,8 +28,8 @@ export const HeadTurnLivenessMetadataSchema = z.object({
   challenge_type: z.literal('head_turn'),
   /** Direction the user was asked to turn their head */
   challenge_direction: z.enum(['left', 'right']),
-  /** Analysis frames captured during the challenge (5-12 frames) */
-  frames: z.array(AnalysisFrameSchema).min(5).max(12),
+  /** Analysis frames captured during the challenge (5-40 frames) */
+  frames: z.array(AnalysisFrameSchema).min(5).max(40),
   /** Legacy color sequence -- optional, clients can omit */
   color_sequence: z.array(z.tuple([z.number(), z.number(), z.number()])).optional().default([]),
   /** Challenge start timestamp (ms) */

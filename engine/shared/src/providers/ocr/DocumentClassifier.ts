@@ -18,6 +18,9 @@ const MRZ_LINE = /^[A-Z0-9<]{30,44}$/;
 // Keyword patterns
 const PASSPORT_KW = /PASSPORT/;
 const DL_KW = /DRIVER'?S?\s*(LIC|LICENSE|LICENCE)|DEPARTMENT\s+OF\s+MOTOR|\bDMV\b/;
+// Kenyan national ID: country header plus an ID-card field label (Tambua eKYC addition)
+const KE_HEADER = /REPUBLIC\s+OF\s+KENYA|JAMHURI\s+YA\s+KENYA/;
+const KE_NID_FIELDS = /ID\s*NUMBER|SERIAL\s*NUMBER|FULL\s*NAMES|DISTRICT\s+OF\s+BIRTH/;
 const NID_KW = /NATIONAL\s*ID|IDENTITY\s*CARD|CARTE\s*D'IDENTIT/;
 
 // AAMVA field codes commonly found in US driver's license OCR text
@@ -82,6 +85,11 @@ export function classifyDocument(rawText: string): ClassificationResult {
 
   if (NID_KW.test(upper)) {
     signals.push('keyword_national_id');
+    return { type: 'national_id', confidence: 0.85, signals };
+  }
+
+  if (KE_HEADER.test(upper) && KE_NID_FIELDS.test(upper)) {
+    signals.push('keyword_kenya_national_id');
     return { type: 'national_id', confidence: 0.85, signals };
   }
 

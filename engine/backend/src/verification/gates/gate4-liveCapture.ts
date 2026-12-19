@@ -14,17 +14,23 @@
  */
 
 import type { LiveCaptureResult, GateResult } from '@idswyft/shared';
+import { describeLivenessFailure } from '../livenessMessages.js';
 
 const FACE_CONFIDENCE_THRESHOLD = 0.5;
 
 export function evaluateGate4(liveCapture: LiveCaptureResult): GateResult {
   // Liveness failure takes precedence
   if (!liveCapture.liveness_passed) {
+    // Say what was actually measured (direction, angle, face visibility) when the head-turn
+    // check recorded it; otherwise the generic message for the passive check.
+    const why = describeLivenessFailure(liveCapture.liveness_checks);
     return {
       passed: false,
       rejection_reason: 'LIVENESS_FAILED',
-      rejection_detail: `Liveness score ${liveCapture.liveness_score.toFixed(2)} — anti-spoofing check failed`,
-      user_message: 'We could not verify that you are present. Please try again with a live photo, not a printed picture or screen.',
+      rejection_detail: `Liveness score ${liveCapture.liveness_score.toFixed(2)} — ${why ? why.reviewer : 'anti-spoofing check failed'}`,
+      user_message: why
+        ? `The liveness check did not pass. ${why.user}`
+        : 'We could not verify that you are present. Please try again with a live photo, not a printed picture or screen.',
     };
   }
 

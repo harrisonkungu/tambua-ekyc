@@ -1,0 +1,41 @@
+[
+  {
+    "id": "ke-national-id-auto-detect",
+    "description": "No country sent: the REPUBLIC OF KENYA header must route to the KE registry and skip the SERIAL NUMBER",
+    "image": "images/ke-synthetic-id.png",
+    "endpoint": "front",
+    "document_type": "auto",
+    "expect": {
+      "ocr.issuing_country": "KE",
+      "ocr.full_name": "WANJIKU MUTHONI KAMAU",
+      "ocr.date_of_birth": "1990-05-15",
+      "ocr.id_number": "23456789",
+      "ocr.issuing_authority": "NAIROBI",
+      "ocr.detected_document_type": "national_id"
+    }
+  },
+  {
+    "id": "ke-national-id-explicit-country",
+    "description": "Country supplied by the caller (issuing_country=KE) with a declared national_id",
+    "image": "images/ke-synthetic-id.png",
+    "endpoint": "front",
+    "document_type": "national_id",
+    "issuing_country": "KE",
+    "expect": {
+      "ocr.issuing_country": "KE",
+      "ocr.full_name": "WANJIKU MUTHONI KAMAU",
+      "ocr.date_of_birth": "1990-05-15",
+      "ocr.id_number": "23456789"
+    }
+  },
+  {
+    "id": "ke-serial-number-not-used-as-id",
+    "description": "The 9-digit SERIAL NUMBER (201234567) must never be returned as the ID number",
+    "image": "images/ke-synthetic-id.png",
+    "endpoint": "front",
+    "document_type": "auto",
+    "expect": {
+      "ocr.document_number": "23456789"
+    }
+  }
+]

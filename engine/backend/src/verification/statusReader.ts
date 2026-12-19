@@ -3,6 +3,7 @@
  * Extracted from newVerification.ts to avoid dragging in service singletons
  * (OCR, face detection, etc.) when only read access is needed.
  */
+import { buildDecisionExplanation } from './decisionExplanation.js';
 import { supabase } from '@/config/database.js';
 import { VerificationStatus, FLOW_PRESETS } from '@idswyft/shared';
 import type { SessionState, FlowConfig, VerificationMode } from '@idswyft/shared';
@@ -96,13 +97,14 @@ export function mapStatusForResponse(
       }
     } else if (flow.preset === 'identity') {
       // Identity: no crossval, result based on face match only
-      const needsReview = !!state.face_match?.skipped_reason;
+      const needsReview = !!state.face_match?.skipped_reason || hasFraudReview(state);
       finalResult = needsReview ? 'manual_review' : 'verified';
     } else {
       // full / liveness_only: standard logic
       // Passports skip cross-validation, so only face match matters
       const needsReview = (state.cross_validation ? state.cross_validation.verdict === 'REVIEW' : false)
-        || !!state.face_match?.skipped_reason;
+        || !!state.face_match?.skipped_reason
+        || hasFraudReview(state);
       finalResult = needsReview ? 'manual_review' : 'verified';
     }
   } else if (state.current_step === VerificationStatus.HARD_REJECTED) {
@@ -209,9 +211,15 @@ export function buildVerificationResponse(input: VerificationResponseInput) {
     failure_reason: state.rejection_detail,
     manual_review_reason: verification.manual_review_reason
       || (state.cross_validation?.verdict === 'REVIEW' ? 'Cross-validation requires review' : null)
+      || fraudReviewReason(state)
       || (state.face_match?.skipped_reason ? `Face match skipped: ${state.face_match.skipped_reason}` : null)
       || ((state.velocity_analysis?.flags?.length ?? 0) > 0 ? `Velocity flags: ${state.velocity_analysis!.flags.join(', ')}` : null)
       || (geoReviewFlags.length > 0 ? `Geo flags: ${geoReviewFlags.join(', ')}` : null),
+    decision_explanation: buildDecisionExplanation({
+      status: (['verified', 'failed', 'manual_review'].includes(verification.status) ? verification.status : mapped.final_result) ?? 'in_progress',
+      state: state as any,
+      manualReviewReason: verification.manual_review_reason ?? null,
+    }),
     ...(mapped.final_result === 'failed' && {
       retry_available: (verification.retry_count ?? 0) < 3,
       retry_count: verification.retry_count ?? 0,
@@ -219,4 +227,15 @@ export function buildVerificationResponse(input: VerificationResponseInput) {
     created_at: state.created_at,
     updated_at: state.updated_at,
   };
+}
+
+/** A fraud control asked for a person to look at this case. */
+function hasFraudReview(state: { fraud_findings?: Array<{ action: string }> | null }): boolean {
+  return !!state.fraud_findings?.some(f => f.action === 'review');
+}
+
+function fraudReviewReason(state: { fraud_findings?: Array<{ action: string; control: string; risk: number }> | null }): string | null {
+  const hits = (state.fraud_findings ?? []).filter(f => f.action === 'review');
+  if (hits.length === 0) return null;
+  return 'Fraud controls need a person to look: ' + hits.map(f => `${f.control.replace(/_/g, ' ')} (risk ${f.risk.toFixed(2)})`).join(', ');
 }

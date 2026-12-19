@@ -49,6 +49,9 @@ export {
   getCountryFormat,
   getGenericEUFormat,
   validateIdNumber,
+  isLikelyKenyanDocument,
+  refineKenyanNationalId,
+  kenyanBackTextScore,
 } from './providers/ocr/internationalIdFormats.js';
 export { decodeUkDlNumber, applyUkDlCrossCheck, findUkDlNumber, normalizeUkDlNumber, isLikelyUkDl, findDatesInText, UK_DL_NUMBER_RE } from './providers/ocr/ukDlNumber.js';
 export { findSpacedDmyDates, normalizeCommaSeparatedNames, isFrenchIdDocument } from './providers/ocr/frenchParsing.js';
@@ -79,6 +82,7 @@ export {
   GateResultSchema,
   FLOW_PRESETS,
   applyPassportOverride,
+  applySingleSidedOverride,
 } from './verification/models/schemas.js';
 export type {
   FrontExtractionResult,
@@ -103,3 +107,22 @@ export type {
 
 export { HeadTurnLivenessMetadataSchema, AnalysisFrameSchema } from './verification/models/headTurnLivenessSchema.js';
 export type { HeadTurnLivenessMetadata, AnalysisFrame } from './verification/models/headTurnLivenessSchema.js';
+export {
+  classifyKenyanDocument, evaluateKenyanMrz, buildKenyanMrzReport,
+} from './providers/ocr/kenyaMrz.js';
+export type {
+  KenyaDocumentVariant, KenyaMrzReport, KenyaMrzCheck, KenyaMrzVerdict, PrintedFields,
+} from './providers/ocr/kenyaMrz.js';
+export { documentFaceRegions } from './providers/ocr/documentFaceRegions.js';
+export type { FaceRegion } from './providers/ocr/documentFaceRegions.js';
+export { readKenyaTd1, compareMrzNameLine, buildKenyaTd1BackResult, readKenyaLegacyMrz, buildKenyaLegacyBackResult } from './providers/ocr/kenyaTd1.js';
+export type { KenyaBackMrz, KenyaLegacyBackMrz } from './providers/ocr/kenyaTd1.js';
+export * from './verification/fraudPolicy.js';
+export { analyzeRecapture, analyzeSubstitution, spectralPeakProminence, ramp } from './providers/tampering/RecaptureDetector.js';
+export type { RiskReport, FaceBox } from './providers/tampering/RecaptureDetector.js';
+export { extractPortrait, suppressSecurityLines, closeChannel, portraitBoxFromFace } from './providers/image/portraitExtractor.js';
+export type { PortraitResult, PortraitBox } from './providers/image/portraitExtractor.js';
+export { repairNameLine, printedNameTokens } from './providers/ocr/mrzNameRepair.js';
+export type { NameRepairResult } from './providers/ocr/mrzNameRepair.js';
+export { reconcileWithMrz } from './providers/ocr/mrzReconcile.js';
+export type { ReconcileEntry, ReconcileAction } from './providers/ocr/mrzReconcile.js';

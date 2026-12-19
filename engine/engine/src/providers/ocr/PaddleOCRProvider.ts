@@ -7,7 +7,7 @@ import type { OCRProvider, OCRData, CountryDocFormat, LLMProviderConfig, Classif
 import {
   getCountryFormat, getGenericEUFormat, INTERNATIONAL_HEADER_NOISE, STATE_DL_FORMATS,
   findLowConfidenceFields, extractFieldsWithLLM, mergeLLMResults,
-  classifyDocument, applyUkDlCrossCheck, isLikelyUkDl,
+  classifyDocument, applyUkDlCrossCheck, isLikelyUkDl, isLikelyKenyanDocument, refineKenyanNationalId,
   findSpacedDmyDates, normalizeCommaSeparatedNames,
 } from '@idswyft/shared';
 import { logger } from '@/utils/logger.js';
@@ -205,7 +205,7 @@ function parseAamvaDate(s: string): string | null {
 function findAllDates(text: string, hint?: 'DMY' | 'MDY' | 'YMD'): string[] {
   const results: string[] = [];
   // Numeric dates: DD/MM/YYYY etc.
-  const re = /(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/g;
+  const re = /(?<!\d)(\d{4}|\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})(?!\d)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const norm = standardizeDateFormat(m[0], hint);
@@ -363,6 +363,12 @@ export class PaddleOCRProvider implements OCRProvider {
     if (!country && isLikelyUkDl(result.text)) {
       country = 'GB';
       logger.info('Auto-detected UK driving licence (no issuing country supplied)');
+    }
+    // Kenyan documents have no MRZ on the legacy card; detect them from the state
+    // header so the KE registry runs. A caller-supplied country always wins.
+    if (!country && isLikelyKenyanDocument(result.text)) {
+      country = 'KE';
+      logger.info('Auto-detected Kenyan document (no issuing country supplied)');
     }
     const countryFormat = country ? getCountryFormat(country, resolvedDocType) : null;
 
@@ -1816,6 +1822,18 @@ export class PaddleOCRProvider implements OCRProvider {
       }
     }
 
+    // Kenya: deterministic second pass for layouts the label matcher misses
+    if (country === 'KE' && format.type === 'national_id') {
+      const text = flatLines.map(l => l.text).join('\n');
+      const before = { n: ocrData.nationality, d: ocrData.document_number, e: ocrData.expiration_date, nm: ocrData.name, b: ocrData.date_of_birth };
+      refineKenyanNationalId(ocrData, text);
+      if (ocrData.document_number && ocrData.document_number !== before.d) ocrData.confidence_scores!.document_number = 0.85;
+      if (ocrData.expiration_date && ocrData.expiration_date !== before.e) ocrData.confidence_scores!.expiration_date = 0.85;
+      if (ocrData.nationality && ocrData.nationality !== before.n) ocrData.confidence_scores!.nationality = 0.85;
+      if (ocrData.name && ocrData.name !== before.nm) ocrData.confidence_scores!.name = 0.85;
+      if (ocrData.date_of_birth && ocrData.date_of_birth !== before.b) ocrData.confidence_scores!.date_of_birth = 0.85;
+    }
+
     ocrData.issuing_country = country;
   }
 
@@ -1828,7 +1846,7 @@ export class PaddleOCRProvider implements OCRProvider {
     const monthNameResult = parseMonthNameDate(dateStr);
     if (monthNameResult) return monthNameResult;
 
-    const m = dateStr.match(/(\d{1,4})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
+    const m = dateStr.match(/(?<!\d)(\d{1,4})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})(?!\d)/);
     if (!m) return dateStr;
 
     let [, p1, p2, p3] = m;
@@ -2079,7 +2097,7 @@ export class PaddleOCRProvider implements OCRProvider {
     const monthName = parseMonthNameDate(text);
     if (monthName) return monthName;
     // Numeric dates (e.g., "01/01/1981")
-    const m = text.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
+    const m = text.match(/(?<!\d)(\d{4}|\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})(?!\d)/);
     if (m) return standardizeDateFormat(m[0], hint);
     // Ported from the Preuvid fork (MIT): fall back to a space-separated date
     // ("08 01 1952", 2021 CNI) only under a DMY hint. This runs only when no

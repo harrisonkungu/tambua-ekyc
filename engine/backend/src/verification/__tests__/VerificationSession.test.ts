@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { normalizeFraudPolicy } from '@idswyft/shared';
 import { VerificationSession } from '../session/VerificationSession.js';
 import { SessionFlowError } from '../exceptions.js';
 import { VerificationStatus, FLOW_PRESETS } from '@idswyft/shared';
@@ -644,5 +645,118 @@ describe('VerificationSession — Passport Back-Skip', () => {
     expect(session.getState().current_step).toBe(VerificationStatus.AWAITING_LIVE);
     expect(session.getFlow().requiresBack).toBe(false);
     expect(session.getFlow().preset).toBe('liveness_only');
+  });
+});
+
+describe('VerificationSession — face match fails closed', () => {
+  const run = async (autoPass: boolean | undefined) => {
+    const session = new VerificationSession({
+      extractFront: mockExtractFront,
+      extractBack: mockExtractBack,
+      processLiveCapture: mockProcessLiveCapture,
+      computeFaceMatch: mockComputeFaceMatch,
+      faceMatchThreshold: 0.60,
+      faceMatchAutoPass: autoPass,
+    });
+    await session.submitFront(Buffer.from('front'));
+    await session.submitBack(Buffer.from('back'));
+    await session.submitLiveCapture(Buffer.from('selfie'));
+    return session.getState();
+  };
+
+  it('does not auto-pass a score above the threshold by default: it goes to a reviewer', async () => {
+    const state = await run(undefined);
+    expect(state.face_match!.similarity_score).toBe(0.82);
+    expect(state.face_match!.skipped_reason).toContain('reviewer');
+    expect(state.current_step).toBe(VerificationStatus.COMPLETE);
+  });
+
+  it('passes without a reviewer only when auto-pass is switched on', async () => {
+    const state = await run(true);
+    expect(state.face_match!.skipped_reason).toBeUndefined();
+  });
+
+  it('still rejects a score below the threshold', async () => {
+    mockComputeFaceMatch.mockReturnValue({ similarity_score: 0.31, passed: false, threshold_used: 0.60 });
+    const state = await run(undefined);
+    expect(state.current_step).toBe(VerificationStatus.HARD_REJECTED);
+  });
+});
+
+describe('VerificationSession — fraud controls', () => {
+  const policy = (over: Record<string, any> = {}) => normalizeFraudPolicy({ controls: over });
+  const front = (authenticity: any) => ({ ...mockFrontResult, authenticity });
+  const run = async (fraudPolicy: any, frontAuth: any, face?: any) => {
+    mockExtractFront.mockResolvedValue(front(frontAuth) as any);
+    const session = new VerificationSession({
+      extractFront: mockExtractFront, extractBack: mockExtractBack, processLiveCapture: mockProcessLiveCapture,
+      computeFaceMatch: mockComputeFaceMatch, faceMatchThreshold: 0.60, fraudPolicy,
+    });
+    const r = await session.submitFront(Buffer.from('front'));
+    return { session, r };
+  };
+  const genuine = { score: 0.67, flags: ['MISSING_EXIF_JPEG'], isAuthentic: true, ganScore: 0.75, zoneScore: 1 };
+
+  it('lets the measured genuine-photo baseline through the recommended policy untouched', async () => {
+    const { session } = await run(normalizeFraudPolicy(null), genuine);
+    expect(session.getState().current_step).toBe(VerificationStatus.AWAITING_BACK);
+    expect(session.getState().fraud_findings!.every(f => f.action === 'pass')).toBe(true);
+  });
+
+  it('refuses a photocopy at the recommended policy, with the reason and numbers', async () => {
+    const { session, r } = await run(normalizeFraudPolicy(null), { ...genuine, recapture: { risk: 1, reasons: ['almost no colour'] } });
+    expect(r.passed).toBe(false);
+    expect(session.getState().current_step).toBe(VerificationStatus.HARD_REJECTED);
+    expect(session.getState().rejection_reason).toBe('DOCUMENT_COPY_DETECTED');
+    expect(session.getState().rejection_detail).toContain('photocopy_or_screen');
+  });
+
+  it('review keeps the flow going and records the finding', async () => {
+    const { session } = await run(normalizeFraudPolicy(null), { ...genuine, substitution: { risk: 0.6 } });
+    expect(session.getState().current_step).toBe(VerificationStatus.AWAITING_BACK);
+    expect(session.getState().fraud_findings!.find(f => f.control === 'image_substitution')!.action).toBe('review');
+  });
+
+  it('a disabled control is ignored', async () => {
+    const { session } = await run(policy({ photocopy_or_screen: { enabled: false } }), { ...genuine, recapture: { risk: 1 } });
+    expect(session.getState().current_step).toBe(VerificationStatus.AWAITING_BACK);
+  });
+
+  it('without a policy nothing changes', async () => {
+    const { session } = await run(undefined, { ...genuine, recapture: { risk: 1 } });
+    expect(session.getState().current_step).toBe(VerificationStatus.AWAITING_BACK);
+    expect(session.getState().fraud_findings).toBeNull();
+  });
+
+  it('face match follows the policy: auto-approve only when its cut-off is set', async () => {
+    const live = async (fm: any) => {
+      const p = normalizeFraudPolicy({ face_match: fm });
+      mockExtractFront.mockResolvedValue(mockFrontResult);
+      const session = new VerificationSession({
+        extractFront: mockExtractFront, extractBack: mockExtractBack, processLiveCapture: mockProcessLiveCapture,
+        computeFaceMatch: mockComputeFaceMatch, faceMatchThreshold: 0.60, fraudPolicy: p,
+      });
+      await session.submitFront(Buffer.from('f')); await session.submitBack(Buffer.from('b')); await session.submitLiveCapture(Buffer.from('s'));
+      return session.getState();
+    };
+    expect((await live({ reject_below: 0.6, auto_approve_at: null })).face_match!.skipped_reason).toContain('reviewer');
+    expect((await live({ reject_below: 0.6, auto_approve_at: 0.8 })).face_match!.skipped_reason).toBeUndefined();
+  });
+
+  it('a deepfake reading above the reject cut-off refuses the live capture; 50/50 is ignored', async () => {
+    const run2 = async (df: any) => {
+      mockProcessLiveCapture.mockResolvedValue({ ...mockLiveResult, deepfake_check: df } as any);
+      mockExtractFront.mockResolvedValue(mockFrontResult);
+      const session = new VerificationSession({
+        extractFront: mockExtractFront, extractBack: mockExtractBack, processLiveCapture: mockProcessLiveCapture,
+        computeFaceMatch: mockComputeFaceMatch, faceMatchThreshold: 0.60, fraudPolicy: normalizeFraudPolicy(null),
+      });
+      await session.submitFront(Buffer.from('f')); await session.submitBack(Buffer.from('b')); await session.submitLiveCapture(Buffer.from('s'));
+      return session.getState();
+    };
+    const bad = await run2({ isReal: false, realProbability: 0.05, fakeProbability: 0.95 });
+    expect(bad.rejection_reason).toBe('DEEPFAKE_DETECTED');
+    const off = await run2({ isReal: true, realProbability: 0.5, fakeProbability: 0.5 });
+    expect(off.current_step).toBe(VerificationStatus.COMPLETE);
   });
 });

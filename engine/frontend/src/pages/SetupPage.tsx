@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import toast, { Toaster } from 'react-hot-toast'
 import { ClipboardDocumentIcon } from '@heroicons/react/24/outline'
 import { API_BASE_URL } from '../config/api'
+import { PRODUCT_NAME } from '../config/brand'
 import { C, injectFonts } from '../theme'
 
 type SetupState = 'loading' | 'form' | 'success' | 'error'
@@ -222,8 +223,7 @@ export function SetupPage() {
       <div style={{ maxWidth: 440, width: '100%', padding: '24px' }}>
 
         <div style={{ textAlign: 'center', marginBottom: 40 }}>
-          <img src="/idswyft-logo.png" alt="Idswyft" style={{ height: 36, marginBottom: 20, display: 'block', marginLeft: 'auto', marginRight: 'auto' }} />
-          <h1 style={{ fontFamily: C.mono, fontSize: 22, fontWeight: 500, marginBottom: 8 }}>Welcome to Idswyft</h1>
+          <h1 style={{ fontFamily: C.mono, fontSize: 22, fontWeight: 500, marginBottom: 8 }}>Welcome to {PRODUCT_NAME}</h1>
           <p style={{ color: 'var(--mid)', fontSize: 14, margin: 0, lineHeight: 1.6 }}>
             Create your admin developer account to get started.
             This will generate your first API key.

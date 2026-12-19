@@ -129,7 +129,7 @@ export abstract class BaseExtractor {
     const monthName = parseMonthNameDate(text);
     if (monthName) return monthName;
     // Numeric dates (e.g., "01/01/1981")
-    const m = text.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
+    const m = text.match(/(?<!\d)(\d{4}|\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})(?!\d)/);
     return m ? standardizeDateFormat(m[0], hint) : null;
   }
 

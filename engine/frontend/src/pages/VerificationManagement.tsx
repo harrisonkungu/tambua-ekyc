@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { API_BASE_URL } from '../config/api'
 import { fetchCsrfToken, getCsrfToken, csrfHeader, clearCsrfToken } from '../lib/csrf'
 import { C, injectFonts } from '../theme'
+import { DecisionExplanationPanel } from '../components/developer/DecisionExplanationPanel'
+import { ExtractedFieldsPanel } from '../components/developer/ExtractedFieldsPanel'
+import type { DecisionExplanation } from '../components/developer/types'
 import '../styles/patterns.css'
 import {
   ShieldCheckIcon,
@@ -45,6 +48,7 @@ interface DocumentInfo {
   id: string
   file_name: string
   document_type: string
+  is_back_of_id?: boolean
   url: string | null
 }
 
@@ -82,7 +86,16 @@ interface VerificationDetail {
   failure_reason?: string
   document_url: string | null
   selfie_url: string | null
+  id_portrait_url?: string | null
+  face_match_score?: number | null
   documents: DocumentInfo[]
+  extracted?: {
+    front: Record<string, unknown> | null
+    back: Record<string, unknown> | null
+    back_format: string | null
+    front_face_detected: boolean | null
+  } | null
+  explanation?: DecisionExplanation | null
   user?: { id: string; full_name?: string; email?: string } | null
   developer?: { id: string; company_name?: string; email?: string } | null
   debug?: GateDebug
@@ -735,6 +748,11 @@ export function VerificationManagement() {
                     )}
 
                     {!detailLoading && detail && (<>
+                      {detail.explanation && (
+                        <div style={{ display: 'grid', paddingTop: 8, marginBottom: 12 }}>
+                          <DecisionExplanationPanel explanation={detail.explanation} />
+                        </div>
+                      )}
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, paddingTop: 8 }}>
 
                         {/* Left: Documents */}
@@ -750,12 +768,14 @@ export function VerificationManagement() {
                                   background: C.codeBg, border: `1px solid ${C.border}`,                                   overflow: 'hidden',
                                 }}>
                                   {doc.url ? (
-                                    <img
-                                      src={doc.url}
-                                      alt={doc.file_name}
-                                      style={{ width: '100%', height: 160, objectFit: 'cover', display: 'block' }}
-                                      onError={e => { (e.target as HTMLImageElement).style.display = 'none' }}
-                                    />
+                                    <a href={doc.url} target="_blank" rel="noreferrer" title="Open full size">
+                                      <img
+                                        src={doc.url}
+                                        alt={doc.file_name}
+                                        style={{ width: '100%', height: 200, objectFit: 'contain', display: 'block', background: '#000' }}
+                                        onError={e => { (e.target as HTMLImageElement).style.display = 'none' }}
+                                      />
+                                    </a>
                                   ) : (
                                     <div style={{
                                       width: '100%', height: 160, display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -765,25 +785,47 @@ export function VerificationManagement() {
                                     </div>
                                   )}
                                   <div style={{ padding: '8px 10px' }}>
-                                    <div style={{ color: C.muted, fontSize: 11, fontFamily: C.mono }}>{doc.file_name}</div>
-                                    <div style={{ color: C.dim, fontSize: 10, marginTop: 2 }}>{doc.document_type}</div>
+                                    <div style={{ color: C.text, fontSize: 12, fontWeight: 600 }}>{doc.is_back_of_id ? 'Back of ID' : 'Front of ID'}</div>
+                                    <div style={{ color: C.dim, fontSize: 10, marginTop: 2 }}>{doc.document_type}{doc.url ? '' : ' (image no longer stored)'}</div>
                                   </div>
                                 </div>
                               ))}
+
+                              {/* The ID portrait, cleaned, to compare with the live capture */}
+                              {detail.id_portrait_url && (
+                                <div style={{ background: C.codeBg, border: `1px solid ${C.border}`, overflow: 'hidden' }}>
+                                  <a href={detail.id_portrait_url} target="_blank" rel="noreferrer" title="Open full size">
+                                    <img
+                                      src={detail.id_portrait_url}
+                                      alt="ID portrait"
+                                      style={{ width: '100%', height: 200, objectFit: 'contain', display: 'block', background: '#000' }}
+                                    />
+                                  </a>
+                                  <div style={{ padding: '8px 10px' }}>
+                                    <div style={{ color: C.text, fontSize: 12, fontWeight: 600 }}>ID portrait</div>
+                                    <div style={{ color: C.dim, fontSize: 10, marginTop: 2 }}>
+                                      cut from the front, security lines removed. Compare with the live capture.
+                                      {typeof detail.face_match_score === 'number' && ` Automatic score ${Math.round(detail.face_match_score * 100)}% (not reliable on ID photos).`}
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
 
                               {/* Selfie */}
                               {detail.selfie_url && (
                                 <div style={{
                                   background: C.codeBg, border: `1px solid ${C.border}`,                                   overflow: 'hidden',
                                 }}>
-                                  <img
-                                    src={detail.selfie_url}
-                                    alt="Live capture"
-                                    style={{ width: '100%', height: 160, objectFit: 'cover', display: 'block' }}
-                                    onError={e => { (e.target as HTMLImageElement).style.display = 'none' }}
-                                  />
+                                  <a href={detail.selfie_url} target="_blank" rel="noreferrer" title="Open full size">
+                                    <img
+                                      src={detail.selfie_url}
+                                      alt="Live capture"
+                                      style={{ width: '100%', height: 200, objectFit: 'contain', display: 'block', background: '#000' }}
+                                      onError={e => { (e.target as HTMLImageElement).style.display = 'none' }}
+                                    />
+                                  </a>
                                   <div style={{ padding: '8px 10px' }}>
-                                    <div style={{ color: C.muted, fontSize: 11, fontFamily: C.mono }}>live_capture</div>
+                                    <div style={{ color: C.text, fontSize: 12, fontWeight: 600 }}>Live capture</div>
                                     <div style={{ color: C.dim, fontSize: 10, marginTop: 2 }}>selfie</div>
                                   </div>
                                 </div>
@@ -797,6 +839,7 @@ export function VerificationManagement() {
                               <div style={{ color: C.dim, fontSize: 12 }}>No documents available</div>
                             </div>
                           )}
+                          {detail.extracted && <ExtractedFieldsPanel extracted={detail.extracted} />}
                         </div>
 
                         {/* Right: Metadata */}

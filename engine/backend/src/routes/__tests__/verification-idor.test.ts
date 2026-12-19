@@ -106,34 +106,40 @@ describe('session-token binding guard', () => {
 });
 
 // --- Handoff token lifetime vs its bound verification (GHSA-rrm9, finding 2) ---
-describe('handoff token lifetime guard', () => {
-  // Mirrors authenticateHandoffToken: a bound handoff token is rejected once its
-  // verification is terminal or its session token has expired — except /restart,
-  // which an applicant uses to retry after a failed verification.
-  function handoffAllowed(boundStatus: string, tokenExpiresAt: string | null, path: string): boolean {
-    if (path.endsWith('/restart')) return true;
-    const TERMINAL = ['verified', 'failed', 'manual_review'];
-    const isTerminal = TERMINAL.includes(boundStatus);
-    const tokenExpired = !!tokenExpiresAt && new Date(tokenExpiresAt) < new Date();
-    return !(isTerminal || tokenExpired);
-  }
+import { handoffLifetimeAllows } from '../../middleware/handoffLifetime.js';
+
+describe('handoff token lifetime guard (real function)', () => {
+  const VID = '76919a03-9768-4f0f-bdf9-b9f090f90218';
   const past = new Date(Date.now() - 1000).toISOString();
   const future = new Date(Date.now() + 60_000).toISOString();
+  const allow = (boundStatus: string, tokenExpiresAt: string | null, method: string, path: string, id = VID) =>
+    handoffLifetimeAllows({ boundStatus, tokenExpiresAt, method, path, boundVerificationId: id });
 
-  it('allows an active (non-terminal, unexpired) verification', () => {
-    expect(handoffAllowed('processing', future, '/api/v2/verify/x/status')).toBe(true);
+  it('allows an active (non-terminal, unexpired) verification for any call', () => {
+    expect(allow('AWAITING_BACK', future, 'GET', `/${VID}/status`)).toBe(true);
+    expect(allow('AWAITING_BACK', future, 'POST', `/${VID}/back-document`)).toBe(true);
   });
 
-  it('rejects once the verification is terminal', () => {
-    expect(handoffAllowed('verified', future, '/api/v2/verify/x/status')).toBe(false);
-    expect(handoffAllowed('manual_review', future, '/api/v2/verify/x/front-document')).toBe(false);
+  it('lets the phone page READ its own result once the verification is terminal', () => {
+    for (const st of ['verified', 'failed', 'manual_review']) {
+      expect(allow(st, past, 'GET', `/${VID}/status`)).toBe(true);
+    }
   });
 
-  it('rejects once the session token has expired', () => {
-    expect(handoffAllowed('processing', past, '/api/v2/verify/x/status')).toBe(false);
+  it('still refuses every other call once terminal: uploads, live capture, restart-less writes', () => {
+    expect(allow('failed', past, 'POST', `/${VID}/front-document`)).toBe(false);
+    expect(allow('failed', past, 'POST', `/${VID}/back-document`)).toBe(false);
+    expect(allow('verified', past, 'POST', `/${VID}/live-capture`)).toBe(false);
+    expect(allow('failed', past, 'GET', `/${VID}/results`)).toBe(false);
+    expect(allow('failed', past, 'POST', `/${VID}/status`)).toBe(false);
   });
 
-  it('still allows /restart after a failed verification (retry flow preserved)', () => {
-    expect(handoffAllowed('failed', past, '/api/v2/verify/x/restart')).toBe(true);
+  it('never lets a token read the status of a different verification', () => {
+    expect(allow('failed', past, 'GET', '/some-other-id/status')).toBe(false);
+  });
+
+  it('refuses an expired session token on a non-terminal verification, even for status', () => {
+    expect(allow('AWAITING_LIVE', past, 'GET', `/${VID}/status`)).toBe(false);
+    expect(allow('AWAITING_LIVE', past, 'POST', `/${VID}/live-capture`)).toBe(false);
   });
 });

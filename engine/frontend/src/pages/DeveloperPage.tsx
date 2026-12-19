@@ -14,9 +14,12 @@ import type { ApiKey, DeveloperStats } from '../components/developer/types'
 import { AuthGate } from '../components/developer/AuthGate'
 import { ApiKeysSection } from '../components/developer/ApiKeysSection'
 import { WebhooksSection } from '../components/developer/WebhooksSection'
+import { TestConsoleSection } from '../components/developer/TestConsoleSection'
+import { DataCaptureSection } from '../components/developer/DataCaptureSection'
+import { FraudControlsSection } from '../components/developer/FraudControlsSection'
 import { SettingsModal } from '../components/developer/SettingsModal'
 
-type SectionKey = 'api-keys' | 'webhooks'
+type SectionKey = 'api-keys' | 'webhooks' | 'test-console'
 
 export function DeveloperPage() {
   const navigate = useNavigate()
@@ -29,6 +32,7 @@ export function DeveloperPage() {
 
   const apiKeysAnchorRef = useRef<HTMLDivElement | null>(null)
   const webhooksAnchorRef = useRef<HTMLDivElement | null>(null)
+  const testConsoleAnchorRef = useRef<HTMLDivElement | null>(null)
 
   const [isOperator, setIsOperator] = useState(false)
   const [operator, setOperator] = useState<OperatorBlock | null>(null)
@@ -146,7 +150,7 @@ export function DeveloperPage() {
       },
       { rootMargin: '-30% 0px -50% 0px', threshold: [0, 0.25, 0.5, 0.75, 1] }
     )
-    const targets = [apiKeysAnchorRef.current, webhooksAnchorRef.current].filter(Boolean) as Element[]
+    const targets = [apiKeysAnchorRef.current, webhooksAnchorRef.current, testConsoleAnchorRef.current].filter(Boolean) as Element[]
     targets.forEach(t => observer.observe(t))
     return () => observer.disconnect()
   }, [token])
@@ -188,7 +192,9 @@ export function DeveloperPage() {
   }
 
   const handleScrollTo = (key: SectionKey) => {
-    const target = key === 'api-keys' ? apiKeysAnchorRef.current : webhooksAnchorRef.current
+    const target = key === 'api-keys' ? apiKeysAnchorRef.current
+      : key === 'webhooks' ? webhooksAnchorRef.current
+      : testConsoleAnchorRef.current
     if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' })
       setActiveSection(key)
@@ -247,6 +253,13 @@ export function DeveloperPage() {
             </button>
             <button
               type="button"
+              className={`side-link${activeSection === 'test-console' ? ' on' : ''}`}
+              onClick={() => handleScrollTo('test-console')}
+            >
+              <span className="ic" />Test console
+            </button>
+            <button
+              type="button"
               className="side-link"
               onClick={() => navigate('/developer/page-builder')}
             >
@@ -299,7 +312,7 @@ export function DeveloperPage() {
               <span className="sep">/</span>
               <span>developers</span>
               <span className="sep">/</span>
-              <span className="here">{activeSection === 'webhooks' ? 'webhooks' : 'api keys'}</span>
+              <span className="here">{activeSection === 'webhooks' ? 'webhooks' : activeSection === 'test-console' ? 'test console' : 'api keys'}</span>
             </div>
             <div className="top-spacer" />
             {isOperator && operator && (
@@ -425,6 +438,13 @@ export function DeveloperPage() {
             {/* webhooks section anchor */}
             <div ref={webhooksAnchorRef} data-section="webhooks" style={{ scrollMarginTop: 80 }}>
               <WebhooksSection token={token} apiKeys={apiKeys} />
+            </div>
+
+            {/* test console section anchor */}
+            <div ref={testConsoleAnchorRef} data-section="test-console" style={{ scrollMarginTop: 80 }}>
+              <TestConsoleSection token={token} onUnauthorized={handleUnauthorized} />
+              <FraudControlsSection token={token} onUnauthorized={handleUnauthorized} />
+              <DataCaptureSection token={token} onUnauthorized={handleUnauthorized} />
             </div>
 
             {/* page builder — .forge pattern */}

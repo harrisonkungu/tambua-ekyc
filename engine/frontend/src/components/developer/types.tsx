@@ -57,6 +57,7 @@ export interface VerificationDetail {
   rejection_detail?: string | null
   failure_reason?: string | null
   manual_review_reason?: string | null
+  decision_explanation?: DecisionExplanation | null
   created_at?: string
   updated_at?: string
   message?: string
@@ -228,4 +229,24 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+export interface DecisionExplanation {
+  outcome: string
+  headline: string
+  reasons: Array<{
+    code: string
+    severity: 'blocking' | 'review' | 'info'
+    stage: 'front' | 'back' | 'cross_validation' | 'liveness' | 'face_match' | 'risk'
+    message: string
+  }>
+  field_comparison: Array<{
+    field: string
+    label: string
+    front: string | null
+    back: string | null
+    score: number | null
+    weight: number | null
+    outcome: 'match' | 'mismatch' | 'unreadable_on_back' | 'unreadable_on_front' | 'not_compared' | 'not_on_card'
+  }>
 }

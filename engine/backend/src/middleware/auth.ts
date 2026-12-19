@@ -1,3 +1,4 @@
+import { handoffLifetimeAllows } from './handoffLifetime.js';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
@@ -175,7 +176,11 @@ export const authenticateHandoffToken = catchAsync(async (req: Request, res: Res
     if (session.status === 'expired') {
       throw new AuthenticationError('Handoff session is no longer active');
     }
-    if (session.status === 'failed' && !req.path.endsWith('/restart')) {
+    // A 'failed' marker is only trusted for a session with no bound verification. For a bound
+    // one the verification's own state decides (the lifetime guard below): after /restart it is
+    // active again, but a late "mark failed" call from the phone can flip this flag back and
+    // would lock the applicant out of their retry.
+    if (session.status === 'failed' && !session.verification_id && !req.path.endsWith('/restart')) {
       throw new AuthenticationError('Handoff session is no longer active');
     }
 
@@ -235,14 +240,14 @@ export const authenticateHandoffToken = catchAsync(async (req: Request, res: Res
           .select('status, session_token_expires_at')
           .eq('id', session.verification_id)
           .single();
-        if (boundVer) {
-          const TERMINAL_STATUSES = ['verified', 'failed', 'manual_review'];
-          const isTerminal = TERMINAL_STATUSES.includes(boundVer.status);
-          const tokenExpired = !!boundVer.session_token_expires_at
-            && new Date(boundVer.session_token_expires_at) < new Date();
-          if (isTerminal || tokenExpired) {
-            throw new AuthenticationError('Verification has finished; this handoff token is no longer valid');
-          }
+        if (boundVer && !handoffLifetimeAllows({
+          boundStatus: boundVer.status,
+          tokenExpiresAt: boundVer.session_token_expires_at,
+          method: req.method,
+          path: req.path,
+          boundVerificationId: session.verification_id,
+        })) {
+          throw new AuthenticationError('Verification has finished; this handoff token is no longer valid');
         }
       }
       req.sessionVerificationId = session.verification_id;

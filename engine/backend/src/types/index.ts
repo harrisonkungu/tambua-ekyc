@@ -100,6 +100,8 @@ export interface OCRData {
   sex?: string;
   height?: string;
   eye_color?: string;
+  /** Kenyan document type guess (Tambua eKYC addition). */
+  ke_card_variant?: string;
 }
 
 export interface APIKey {

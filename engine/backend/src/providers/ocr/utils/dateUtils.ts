@@ -121,7 +121,7 @@ export function parseAamvaDate(s: string): string | null {
 export function findAllDates(text: string, hint?: 'DMY' | 'MDY' | 'YMD'): string[] {
   const results: string[] = [];
   // Numeric dates: DD/MM/YYYY etc.
-  const re = /(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/g;
+  const re = /(?<!\d)(\d{4}|\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})(?!\d)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const norm = standardizeDateFormat(m[0], hint);

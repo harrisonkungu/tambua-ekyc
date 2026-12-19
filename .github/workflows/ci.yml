@@ -1,0 +1,102 @@
+# ─────────────────────────────────────────────────────────────────────
+# CI for Tambua eKYC — typecheck every package and run the backend tests.
+#
+# The app lives in engine/ (an npm-workspaces monorepo: shared, backend,
+# frontend, engine). GitHub only runs workflows from the repository root,
+# so the copies inherited in engine/.github/ never ran; this is the one
+# that does. Every step runs inside engine/.
+#
+# Runs on every push (any branch) and on pull requests into main.
+# ─────────────────────────────────────────────────────────────────────
+
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: engine
+
+jobs:
+  backend:
+    name: Shared + backend (typecheck, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      # Install from the workspace root so @idswyft/shared resolves.
+      - run: npm ci
+      - name: Typecheck shared
+        run: cd shared && npx tsc --noEmit
+      - name: Build shared (backend and engine import its output)
+        run: cd shared && npx tsc && npx tsc-alias
+      - name: Typecheck backend
+        run: cd backend && npx tsc --noEmit
+      - name: Backend tests (vitest)
+        run: cd backend && npm test -- --run
+
+  engine:
+    name: Engine (typecheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm ci
+      - run: cd shared && npx tsc && npx tsc-alias
+      - name: Typecheck engine
+        run: cd engine && npx tsc --noEmit
+
+  frontend:
+    name: Frontend (typecheck, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: engine/frontend/package-lock.json
+      - run: cd frontend && npm ci
+      - name: Typecheck frontend
+        run: cd frontend && npx tsc --noEmit
+      - name: Frontend tests (vitest)
+        run: cd frontend && npx vitest run
+
+  # Advisory for now: the production dependencies inherited from Idswyft carry known
+  # high/critical advisories (proxy-addr, axios, sharp, ws, zod and others; found
+  # 2026-12-19). Most have non-breaking fixes; zod needs a major upgrade. Remove
+  # continue-on-error once they are fixed, so a new advisory fails the build again.
+  audit:
+    name: npm audit (production deps, high+) — advisory
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm ci
+      - run: cd backend && npm audit --audit-level=high --omit=dev
+      - run: cd engine && npm audit --audit-level=high --omit=dev
+      - run: cd shared && npm audit --audit-level=high --omit=dev
+      - run: cd frontend && npm audit --audit-level=high --omit=dev

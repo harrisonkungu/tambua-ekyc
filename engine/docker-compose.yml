@@ -107,6 +107,10 @@ services:
       MIGRATIONS_LENIENT: "true"
       ENGINE_URL: http://engine:3002
       WATCHTOWER_API_TOKEN: "${WATCHTOWER_API_TOKEN:-}"
+      # Phone-reachable HTTPS address for the portal's Test console (camera needs HTTPS).
+      # Set PUBLIC_BASE_URL yourself, or run docker-compose.tunnel.yml and leave both blank.
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
+      TUNNEL_METRICS_URL: "${TUNNEL_METRICS_URL:-}"
     volumes:
       - uploads:/app/backend/uploads
       - temp:/app/backend/temp

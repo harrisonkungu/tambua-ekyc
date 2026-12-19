@@ -13,6 +13,8 @@ import { VerificationService } from '@/services/verification.js';
 import { OCRService } from '@/services/ocr.js';
 import { BarcodeService } from '@/services/barcode.js';
 import { extractMRZFromText, alpha3ToAlpha2 } from '@/services/mrz.js';
+import { buildKenyanMrzReport, classifyKenyanDocument, normalizeFraudPolicy } from '@idswyft/shared';
+import type { FraudPolicy } from '@idswyft/shared';
 import { FaceRecognitionService } from '@/services/faceRecognition.js';
 import { logger, logVerificationEvent } from '@/utils/logger.js';
 import { validateFileType } from '@/middleware/fileValidation.js';
@@ -28,7 +30,7 @@ import {
   createDeepfakeDetector,
   decryptSecret,
   FLOW_PRESETS,
-  applyPassportOverride,
+  applySingleSidedOverride,
 } from '@idswyft/shared';
 import type {
   HeadTurnLivenessMetadata,
@@ -107,7 +109,7 @@ interface VerificationAddons {
 }
 
 /** Create a VerificationSession with real service deps, optionally hydrated from DB */
-function createSession(isSandbox: boolean, hydration?: SessionHydration, addons?: VerificationAddons, developerAmlEnabled?: boolean, flow?: FlowConfig, voiceAuthEnabled?: boolean): VerificationSession {
+export function createSession(isSandbox: boolean, hydration?: SessionHydration, addons?: VerificationAddons, developerAmlEnabled?: boolean, flow?: FlowConfig, voiceAuthEnabled?: boolean, fraudPolicy?: FraudPolicy): VerificationSession {
   // AML auto-triggers when: providers configured, not sandbox, developer hasn't disabled, addon not explicitly false
   const amlEnabled = amlProviders.length > 0
     && !isSandbox
@@ -128,6 +130,8 @@ function createSession(isSandbox: boolean, hydration?: SessionHydration, addons?
     },
     computeFaceMatch,
     faceMatchThreshold: getFaceMatchingThresholdSync(isSandbox),
+    faceMatchAutoPass: process.env.FACE_MATCH_AUTO_PASS === 'true',
+    fraudPolicy,
     screenAML: amlEnabled
       ? async (fullName, dob, nationality) => screenAll(amlProviders, { full_name: fullName, date_of_birth: dob, nationality })
       : undefined,
@@ -146,6 +150,7 @@ async function hydrateSession(verificationId: string, isSandbox: boolean, develo
     current_step: savedState.current_step,
     issuing_country: savedState.issuing_country,
     rejection_reason: savedState.rejection_reason,
+    fraud_findings: savedState.fraud_findings,
     rejection_detail: savedState.rejection_detail,
     front_extraction: savedState.front_extraction,
     back_extraction: savedState.back_extraction,
@@ -191,15 +196,18 @@ async function hydrateSession(verificationId: string, isSandbox: boolean, develo
   // Look up developer's settings (aml_enabled, voice_auth_enabled)
   let developerAmlEnabled: boolean | undefined;
   let voiceAuthEnabled: boolean | undefined;
+  // Developers who never opened the portal setting get the recommended policy, not no policy.
+  let fraudPolicy: FraudPolicy = normalizeFraudPolicy(null);
   if (resolvedDeveloperId) {
     const { data: dev } = await supabase
       .from('developers')
-      .select('aml_enabled, voice_auth_enabled')
+      .select('aml_enabled, voice_auth_enabled, fraud_policy')
       .eq('id', resolvedDeveloperId)
       .single();
     if (dev) {
       if (typeof dev.aml_enabled === 'boolean') developerAmlEnabled = dev.aml_enabled;
       if (typeof dev.voice_auth_enabled === 'boolean') voiceAuthEnabled = dev.voice_auth_enabled;
+      if (dev.fraud_policy) fraudPolicy = normalizeFraudPolicy(dev.fraud_policy);
     }
   }
 
@@ -208,7 +216,11 @@ async function hydrateSession(verificationId: string, isSandbox: boolean, develo
   let flow = FLOW_PRESETS[mode] ?? INLINE_FLOW_FALLBACKS[mode] ?? FLOW_PRESETS.full;
 
   // Passports are single-sided — dynamically skip back step on re-hydration
-  flow = applyPassportOverride(flow, savedState?.front_extraction?.ocr?.detected_document_type as string | undefined);
+  flow = applySingleSidedOverride(
+    flow,
+    savedState?.front_extraction?.ocr?.detected_document_type as string | undefined,
+    savedState?.front_extraction?.ocr?.issuing_country as string | undefined,
+  );
 
   if (mode !== 'full') {
     logger.info('hydrateSession flow resolution', {
@@ -216,7 +228,7 @@ async function hydrateSession(verificationId: string, isSandbox: boolean, develo
     });
   }
 
-  return createSession(isSandbox, hydration, addons, developerAmlEnabled, flow, voiceAuthEnabled);
+  return createSession(isSandbox, hydration, addons, developerAmlEnabled, flow, voiceAuthEnabled, fraudPolicy);
 }
 
 /** Record a step completion timestamp in the verification_requests row. */
@@ -304,6 +316,13 @@ async function extractFrontDocument(
   // Attempt MRZ detection on front document (passports, some ID cards)
   let mrzFromFront: string[] | null = null;
   let detectedCountry = issuingCountry || null;
+  // Printed values before the MRZ fills gaps, for the Kenya printed-vs-MRZ check.
+  const printedBeforeMrz = {
+    name: ocrData?.name,
+    document_number: ocrData?.document_number,
+    date_of_birth: ocrData?.date_of_birth,
+    expiration_date: ocrData?.expiration_date,
+  };
   if (ocrData?.raw_text) {
     const mrzResult = extractMRZFromText(ocrData.raw_text);
     if (mrzResult) {
@@ -390,7 +409,14 @@ async function extractFrontDocument(
     }
   }
 
+  const kenyaMrz = buildKenyanMrzReport(ocrData?.raw_text, printedBeforeMrz, detectedCountry);
+  if (ocrData?.raw_text) {
+    const variant = classifyKenyanDocument(ocrData.raw_text);
+    if (variant) ocrData.ke_card_variant = variant;
+  }
+
   return {
+    ...(kenyaMrz ? { mrz_checks: kenyaMrz } : {}),
     ocr: {
       full_name: ocrData?.name || '',
       date_of_birth: ocrData?.date_of_birth || '',
@@ -520,6 +546,7 @@ async function extractLiveCapture(
   // Liveness detection: head-turn (active) or passive heuristics
   let livenessScore = 0;
   let livenessPassed = false;
+  let livenessChecks: Array<{ name: string; passed: boolean; detail?: string }> | undefined;
 
   if (headTurnMetadata) {
     // Head-turn liveness — server-side face analysis of captured frames
@@ -527,6 +554,7 @@ async function extractLiveCapture(
       const headTurnResult = await verifyHeadTurnLiveness(headTurnMetadata, faceRecognitionService);
       livenessScore = headTurnResult.score;
       livenessPassed = headTurnResult.passed;
+      livenessChecks = Object.entries(headTurnResult.checks).map(([name, c]) => ({ name, passed: c.passed, detail: c.detail }));
       logger.info('Head-turn liveness verification complete', {
         score: livenessScore.toFixed(3),
         passed: livenessPassed,
@@ -590,6 +618,7 @@ async function extractLiveCapture(
     face_confidence: faceConfidence,
     liveness_passed: livenessPassed,
     liveness_score: livenessScore,
+    ...(livenessChecks && { liveness_checks: livenessChecks }),
     deepfake_check,
   };
 }
@@ -1508,14 +1537,18 @@ router.post('/:verification_id/back-document',
     // Passports are single-sided — check if front OCR already detected a passport
     if (flow.requiresBack) {
       const savedState = await loadSessionState(verification_id);
-      flow = applyPassportOverride(flow, savedState?.front_extraction?.ocr?.detected_document_type as string | undefined);
+      flow = applySingleSidedOverride(
+    flow,
+    savedState?.front_extraction?.ocr?.detected_document_type as string | undefined,
+    savedState?.front_extraction?.ocr?.issuing_country as string | undefined,
+  );
     }
 
     if (!flow.requiresBack) {
       const presetRequiresBack = (FLOW_PRESETS[vrMode] ?? FLOW_PRESETS.full).requiresBack;
       const skippedDueToPassport = presetRequiresBack && !flow.requiresBack;
       const reason = skippedDueToPassport
-        ? 'A passport was detected — passports are single-sided and do not require a back document.'
+        ? 'A single-sided document (passport or supported national ID) was detected — no back document is required.'
         : `Back document is not required for "${vrMode}" verification mode.`;
       return res.status(400).json({
         success: false,
@@ -1541,11 +1574,14 @@ router.post('/:verification_id/back-document',
       file_size: req.file.size,
       mime_type: req.file.mimetype,
       document_type,
+      is_back_of_id: true,
     });
 
     // Run back extraction (country context flows to Gate 2 via session state)
+    const frontState = engineClient.isEnabled() ? await loadSessionState(verification_id) : null;
+    const frontCountry = (frontState?.front_extraction?.ocr?.issuing_country ?? frontState?.issuing_country) as string | undefined;
     const backResult = engineClient.isEnabled()
-      ? await engineClient.extractBack(req.file.buffer)
+      ? await engineClient.extractBack(req.file.buffer, { issuingCountry: frontCountry })
       : await extractBackDocument(documentPath);
 
     // Ephemeral cleanup: demo files are deleted immediately after extraction
@@ -2372,6 +2408,10 @@ router.post('/:verification_id/restart',
       voice_match_score: null,
       voice_challenge: null,
       voice_challenge_created_at: null,
+      // A finished verification has its session token expired on the spot (GHSA-rrm9).
+      // A restart opens a new attempt, so it gets a fresh window like a new session;
+      // without this the retry's first upload is refused as "Verification has finished".
+      session_token_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     }).eq('id', verification_id)
       .eq('retry_count', currentRetryCount)
       .select('id');

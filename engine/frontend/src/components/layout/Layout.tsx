@@ -1,5 +1,6 @@
 import { ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
+import { PRODUCT_NAME, UPSTREAM_NOTICE, UPSTREAM_URL } from '../../config/brand'
 
 interface LayoutProps {
   children: ReactNode
@@ -52,6 +53,9 @@ export function Layout({ children }: LayoutProps) {
               <img src="/idswyft-logo.png" alt="Idswyft" className="h-6 w-auto" />
               <span className="mono" style={{ color: 'var(--soft)', fontSize: 12 }}>Powered by Idswyft</span>
             </a>
+            <span className="mono" style={{ color: 'var(--soft)', fontSize: 12 }}>
+              {PRODUCT_NAME} · {UPSTREAM_NOTICE} (<a href={UPSTREAM_URL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'underline' }}>idswyft-community</a>)
+            </span>
             <div className="flex items-center gap-6">
               {[
                 { label: 'Dev Portal', href: '/' },

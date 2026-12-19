@@ -8,6 +8,7 @@
 // @ts-ignore — TypeScript can't resolve .js subpath types but runtime works fine
 import faceapi from '@vladmandic/face-api/dist/face-api.node-wasm.js';
 import { logger } from '@/utils/logger.js';
+import { documentFaceRegions } from '@idswyft/shared';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
@@ -166,10 +167,70 @@ export class FaceRecognitionService {
   }
 
   /**
+   * Find the portrait on a photographed ID. Tries the whole image first; if nothing is
+   * found (a small portrait in a full-frame photo is below what the detector resolves),
+   * retries on enlarged crops of the likely portrait regions and keeps the most confident
+   * hit. The bounding box is mapped back to the original image's coordinates.
+   */
+  async detectDocumentFaceFromBuffer(buffer: Buffer): Promise<FaceBufferDetectionResult | null> {
+    const full = await this.detectFaceFromBuffer(buffer);
+    if (full) return full;
+
+    try {
+      const sharp = (await import('sharp')).default;
+      const meta = await sharp(buffer).metadata();
+      if (!meta.width || !meta.height) return null;
+
+      const tried: number[] = [];
+      let best: { det: FaceBufferDetectionResult; region: { left: number; top: number; width: number; height: number }; scale: number } | null = null;
+      // Pass 1: enlarged crops as they are. Pass 2 (only if pass 1 finds nothing): the same crops
+      // with the contrast stretched. Printed portraits carry fine security patterns (guilloche
+      // lines across the face on Kenya's Maisha card) and are dark and low in contrast; stretching
+      // the contrast makes the same face detectable where the plain crop is not. Whatever is
+      // found here still has to match the live selfie in the face-match step.
+      for (const pass of [{ stretch: false, floor: 0.1 }, { stretch: true, floor: 0.05 }]) {
+        if (best) break;
+        for (const region of documentFaceRegions(meta.width, meta.height)) {
+          const targetWidth = Math.min(1400, Math.max(900, region.width * 2));
+          let img = sharp(buffer).extract(region).resize({ width: targetWidth });
+          if (pass.stretch) img = img.normalise();
+          const crop = await img.jpeg({ quality: 92 }).toBuffer();
+          const det = await this.detectFaceFromBuffer(crop, pass.floor);
+          tried.push(det ? Number(det.confidence.toFixed(2)) : 0);
+          if (det && (!best || det.confidence > best.det.confidence)) {
+            best = { det, region, scale: region.width / targetWidth };
+          }
+        }
+      }
+      // Scores per region in order (0 = nothing found), so a miss can be diagnosed from logs.
+      logger.info('Document face crop scan', { regions: tried.length, scores: tried });
+      if (!best) return null;
+
+      const { det, region, scale } = best;
+      logger.info('Document face found on enlarged crop', { confidence: det.confidence.toFixed(3) });
+      return {
+        ...det,
+        // Landmarks are in the crop's coordinates too: map them back, or anything that aligns
+        // the face from them (the face comparison) would sample the wrong part of the image.
+        landmarks: det.landmarks.map(pt => ({ x: region.left + pt.x * scale, y: region.top + pt.y * scale })),
+        boundingBox: {
+          x: region.left + det.boundingBox.x * scale,
+          y: region.top + det.boundingBox.y * scale,
+          width: det.boundingBox.width * scale,
+          height: det.boundingBox.height * scale,
+        },
+      };
+    } catch (error) {
+      logger.warn('Document face crop retry failed', { error: error instanceof Error ? error.message : String(error) });
+      return null;
+    }
+  }
+
+  /**
    * Detect a face in an image buffer directly.
    * Returns full detection data: landmarks, bounding box, confidence, and embedding.
    */
-  async detectFaceFromBuffer(buffer: Buffer): Promise<FaceBufferDetectionResult | null> {
+  async detectFaceFromBuffer(buffer: Buffer, minConfidence = 0.3): Promise<FaceBufferDetectionResult | null> {
     try {
       await this.initialize();
 
@@ -177,7 +238,7 @@ export class FaceRecognitionService {
 
       try {
         const result = await faceapi
-          .detectSingleFace(tensor as any, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.3 }))
+          .detectSingleFace(tensor as any, new faceapi.SsdMobilenetv1Options({ minConfidence }))
           .withFaceLandmarks()
           .withFaceDescriptor()
           .withAgeAndGender();

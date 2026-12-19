@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tambua devtools</title>
+<style>
+  :root { --b: #e3e3e3; --ok: #0a7d33; --bad: #b00020; --mut: #666; }
+  body { font: 14px system-ui, sans-serif; margin: 0; color: #1a1a1a; }
+  header { padding: 14px 24px; border-bottom: 1px solid var(--b); display: flex; gap: 24px; align-items: baseline; }
+  h1 { font-size: 18px; margin: 0; }
+  .warn { color: var(--mut); font-size: 12px; }
+  nav { display: flex; gap: 4px; padding: 0 24px; border-bottom: 1px solid var(--b); }
+  nav button { border: 0; background: none; padding: 10px 14px; font: inherit; cursor: pointer; border-bottom: 2px solid transparent; }
+  nav button.on { border-color: #1a1a1a; font-weight: 600; }
+  main { padding: 20px 24px; max-width: 1150px; }
+  section { display: none; } section.on { display: block; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+  select, button.act, input[type=file], input[type=text] { font: inherit; padding: 6px 10px; }
+  button.act { cursor: pointer; }
+  #grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  img#preview { max-width: 100%; border: 1px solid var(--b); border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; padding: 5px 8px; border-bottom: 1px solid #eee; vertical-align: top; }
+  th { color: #555; font-weight: 500; }
+  pre { background: #f6f6f6; padding: 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+  .pass { color: var(--ok); font-weight: 600; } .fail { color: var(--bad); font-weight: 600; }
+  .mut, .empty { color: var(--mut); } .err { color: var(--bad); }
+  .case { border: 1px solid var(--b); border-radius: 6px; margin-bottom: 10px; }
+  .case > .h { padding: 8px 12px; display: flex; gap: 12px; align-items: baseline; cursor: pointer; }
+  .case > .b { padding: 0 12px 10px; display: none; } .case.open > .b { display: block; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: #bbb; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tambua devtools</h1>
+  <span class="warn">Development only. No authentication. Nothing here stores uploads. Use test or consented IDs.</span>
+</header>
+<nav id="tabs">
+  <button data-t="ocr" class="on">Live OCR</button>
+  <button data-t="suite">Test suite</button>
+  <button data-t="svc">Services</button>
+</nav>
+<main>
+
+<section id="ocr" class="on">
+  <div class="row">
+    <input type="file" id="file" accept="image/*">
+    <label>Endpoint
+      <select id="endpoint">
+        <option value="front">/extract/front (OCR + face + tamper + MRZ)</option>
+        <option value="ocr">/extract/ocr (OCR only)</option>
+      </select>
+    </label>
+    <label>Document type
+      <select id="doctype"><option>auto</option><option>national_id</option><option>passport</option><option>drivers_license</option></select>
+    </label>
+    <label>Issuing country <input type="text" id="country" size="4" placeholder="blank = auto-detect"></label>
+    <button class="act" id="run">Run OCR</button>
+    <span id="status" class="mut"></span>
+  </div>
+  <div id="grid">
+    <div><img id="preview" alt=""></div>
+    <div>
+      <h3>Extracted fields</h3>
+      <table id="fields"><tr><td class="empty">No result yet</td></tr></table>
+      <h3>Raw OCR text</h3>
+      <pre id="raw" class="empty">-</pre>
+      <details><summary>Full JSON (face embedding omitted)</summary><pre id="json"></pre></details>
+    </div>
+  </div>
+</section>
+
+<section id="suite">
+  <div class="row">
+    <button class="act" id="runAll">Run all cases</button>
+    <button class="act" id="reload">Reload case list</button>
+    <span id="suiteStatus" class="mut"></span>
+  </div>
+  <div id="cases"></div>
+  <p class="mut">Cases are JSON files in <code>devtools/cases/</code> (mounted into the container, so adding one needs no rebuild).
+     Put real ID images under <code>devtools/cases/private/</code>, which git ignores.</p>
+</section>
+
+<section id="svc">
+  <div class="row"><button class="act" id="refresh">Refresh</button></div>
+  <table id="health"><tr><td class="empty">Checking…</td></tr></table>
+</section>
+
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const show = (v) => (v === null || v === undefined ? '∅' : String(v));
+
+document.querySelectorAll('#tabs button').forEach((b) => (b.onclick = () => {
+  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  document.querySelectorAll('section').forEach((s) => s.classList.toggle('on', s.id === b.dataset.t));
+  if (b.dataset.t === 'suite' && !window.__casesLoaded) loadCases();
+  if (b.dataset.t === 'svc') health();
+}));
+
+// ---- Live OCR
+$('file').onchange = () => { const f = $('file').files[0]; $('preview').src = f ? URL.createObjectURL(f) : ''; };
+$('run').onclick = async () => {
+  const f = $('file').files[0];
+  if (!f) { $('status').textContent = 'Choose an image first.'; return; }
+  const fd = new FormData();
+  fd.append('file', f);
+  fd.append('document_type', $('doctype').value);
+  const c = $('country').value.trim();
+  if (c) fd.append('issuing_country', c.toUpperCase());
+  $('status').className = 'mut'; $('status').textContent = 'Running… (the first run loads models and can be slow)';
+  const t0 = performance.now();
+  try {
+    const r = await fetch('/extract/' + $('endpoint').value, { method: 'POST', body: fd });
+    const body = await r.json();
+    if (!body.success) throw new Error(body.message || body.error || 'HTTP ' + r.status);
+    $('status').textContent = `Done in ${((performance.now() - t0) / 1000).toFixed(1)}s`;
+    renderOcr(body.result);
+  } catch (e) { $('status').className = 'err'; $('status').textContent = String(e.message || e); }
+};
+function renderOcr(res) {
+  const ocr = res.ocr || res;
+  const rows = [];
+  for (const [k, v] of Object.entries(ocr)) {
+    if (['raw_text', 'face_embedding'].includes(k) || v === null || v === undefined || v === '' || typeof v === 'object') continue;
+    rows.push([k, v]);
+  }
+  for (const k of ['ocr_confidence', 'face_confidence', 'face_age', 'face_gender']) if (res[k] !== undefined) rows.push([k, res[k]]);
+  if (res.authenticity) rows.push(['authenticity', JSON.stringify(res.authenticity)]);
+  $('fields').innerHTML = rows.length ? rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('') : '<tr><td class="empty">No fields extracted</td></tr>';
+  const raw = ocr.raw_text || '';
+  $('raw').textContent = raw || '(empty)'; $('raw').className = raw ? '' : 'empty';
+  $('json').textContent = JSON.stringify(res, (k, v) => (k === 'face_embedding' ? '[omitted]' : v), 2);
+}
+
+// ---- Test suite
+let CASES = [];
+async function loadCases() {
+  CASES = await (await fetch('/api/cases')).json();
+  window.__casesLoaded = true;
+  renderCases({});
+  $('suiteStatus').textContent = `${CASES.length} case(s)`;
+}
+function renderCases(results) {
+  $('cases').innerHTML = CASES.length ? CASES.map((c) => {
+    const r = results[c.id];
+    const dot = r ? (r.pass ? 'ok' : 'bad') : '';
+    const detail = r ? (r.error ? `<p class="err">${esc(r.error)}</p>` : '') + (r.checks.length ? `<table><tr><th>Field</th><th>Expected</th><th>Actual</th><th></th></tr>${r.checks.map((k) =>
+      `<tr><td>${esc(k.path)}</td><td>${esc(show(k.expected))}</td><td>${esc(show(k.actual))}</td><td class="${k.pass ? 'pass' : 'fail'}">${k.pass ? 'pass' : 'FAIL'}</td></tr>`).join('')}</table>` : '')
+      : `<p class="mut">${esc(c.image || '')} · /extract/${esc(c.endpoint || 'front')} · type ${esc(c.document_type || 'auto')} · country ${esc(c.issuing_country || 'none')}</p>`;
+    return `<div class="case ${r && !r.pass ? 'open' : ''}"><div class="h"><span><span class="dot ${dot}"></span><b>${esc(c.id)}</b></span><span class="mut">${esc(c.description || '')}</span><span style="margin-left:auto">${r ? `<span class="${r.pass ? 'pass' : 'fail'}">${r.pass ? 'PASS' : 'FAIL'}</span> <span class="mut">${r.ms ?? ''}${r.ms ? ' ms' : ''}</span>` : `<button class="act" data-id="${esc(c.id)}">Run</button>`}</span></div><div class="b">${detail}</div></div>`;
+  }).join('') : '<p class="mut">No cases found in devtools/cases/.</p>';
+  document.querySelectorAll('#cases .h').forEach((h) => (h.onclick = (e) => { if (e.target.tagName !== 'BUTTON') h.parentElement.classList.toggle('open'); }));
+  document.querySelectorAll('#cases button[data-id]').forEach((b) => (b.onclick = () => run([b.dataset.id])));
+}
+async function run(ids) {
+  $('suiteStatus').className = 'mut'; $('suiteStatus').textContent = 'Running…';
+  const results = await (await fetch('/api/cases/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }) })).json();
+  const byId = Object.fromEntries(results.map((r) => [r.id, r]));
+  renderCases(byId);
+  const failed = results.filter((r) => !r.pass).length;
+  $('suiteStatus').className = failed ? 'fail' : 'pass';
+  $('suiteStatus').textContent = `${results.length - failed}/${results.length} passed`;
+}
+$('runAll').onclick = async () => { if (!window.__casesLoaded) await loadCases(); run([]); };
+$('reload').onclick = loadCases;
+
+// ---- Services
+async function health() {
+  $('health').innerHTML = '<tr><td class="empty">Checking…</td></tr>';
+  const rows = await (await fetch('/api/health')).json();
+  $('health').innerHTML = '<tr><th>Service</th><th>Status</th><th>Latency</th><th>URL</th></tr>' + rows.map((r) =>
+    `<tr><td>${esc(r.name)}</td><td class="${r.ok ? 'pass' : 'fail'}">${r.ok ? 'healthy' : 'DOWN'}${r.error ? ' · ' + esc(r.error) : ''}</td><td>${r.ms} ms</td><td class="mut">${esc(r.url)}</td></tr>`).join('');
+}
+$('refresh').onclick = health;
+</script>
+</body>
+</html>

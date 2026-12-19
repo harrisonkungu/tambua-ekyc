@@ -307,9 +307,19 @@ export async function extractFront(
 /**
  * Extract back document data via the engine worker.
  */
-export async function extractBack(imageBuffer: Buffer): Promise<BackExtractionResult> {
+export async function extractBack(
+  imageBuffer: Buffer,
+  opts: { includeText?: boolean; issuingCountry?: string } = {},
+): Promise<BackExtractionResult & { raw_text?: string }> {
   logger.info('Calling engine: /extract/back');
-  return callEngine<BackExtractionResult>('/extract/back', imageBuffer, {});
+  return callEngine<BackExtractionResult & { raw_text?: string }>(
+    '/extract/back', imageBuffer,
+    {
+      ...(opts.includeText ? { include_text: 'true' } : {}),
+      // The country read from the front tells the engine which kind of back to expect.
+      ...(opts.issuingCountry ? { issuing_country: opts.issuingCountry } : {}),
+    },
+  );
 }
 
 /**
@@ -349,6 +359,20 @@ export async function extractOCR(
   return callEngine<OCRData>('/extract/ocr', imageBuffer, { document_type: documentType });
 }
 
+/** The holder's photo cut out of an ID card image, with the printed security lines suppressed. */
+export interface PortraitResult {
+  image_base64: string;
+  mime: string;
+  box: { left: number; top: number; width: number; height: number };
+  cleaned: boolean;
+  source: 'face_box' | 'card_layout';
+}
+
+export async function extractPortrait(imageBuffer: Buffer): Promise<PortraitResult> {
+  logger.info('Calling engine: /extract/portrait');
+  return callEngine<PortraitResult>('/extract/portrait', imageBuffer, {});
+}
+
 /** Voice enrollment result from engine */
 export interface VoiceEnrollResult {
   speaker_embedding: number[];
@@ -384,6 +408,7 @@ export const engineClient = {
   extractBack,
   extractLive,
   extractOCR,
+  extractPortrait,
   extractVoiceEnroll,
   extractVoiceVerify,
 };

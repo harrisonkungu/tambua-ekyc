@@ -1,0 +1,29 @@
+# Development-only test harness (live OCR, regression suite, service health).
+# It sits behind the "devtools" profile, so a plain `docker compose up` never starts it.
+# It has no authentication and is published on loopback only. Never deploy it.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml \
+#     -f docker-compose.devtools.yml --profile devtools up -d --build devtools
+#
+# Then open http://localhost:8099
+services:
+  devtools:
+    build:
+      context: ./devtools
+    profiles: ["devtools"]
+    restart: "no"
+    environment:
+      ENGINE_URL: http://engine:3002
+      API_URL: http://api:3001
+    volumes:
+      - ./devtools/cases:/app/cases:ro
+    ports:
+      - "127.0.0.1:8099:8099"
+    depends_on:
+      engine:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+    mem_limit: 256m
