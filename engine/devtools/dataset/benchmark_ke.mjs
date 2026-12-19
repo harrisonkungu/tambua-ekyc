@@ -26,6 +26,12 @@ for (const f of fs.readdirSync(dir).filter(n => /_back\.jpg$/.test(n))) {
   const x = await call('back', f); const q = x.qr_payload || {}; const m = x.mrz_result;
   const g = 'back:' + (q.document_variant || (m ? 'maisha' : 'barcode'));
   add(g, 'id_number', /^\d{7,9}$/.test(q.id_number || ''));
-  if (m) { add(g, 'mrz_checksums_valid', m.checksums_valid === true); add(g, 'date_of_birth', !!q.date_of_birth); }
+  if (m) {
+    add(g, 'mrz_checksums_valid', m.checksums_valid === true); add(g, 'date_of_birth', !!q.date_of_birth);
+    // The name line should have no run of two or more K/C/Z left over (a damaged chevron) and be 30 long.
+    const nl = q.mrz_name_line || '';
+    add(g, 'name_line_clean', nl.length === 30 && !/[KCZ]{2,}/.test(nl));
+    if (process.env.SHAPES) console.log('  shape', f.slice(0, 6), nl.replace(/[A-Z]/g, 'A'));
+  }
 }
 for (const [g, t] of Object.entries(tally)) console.log(g.padEnd(14), Object.entries(t).map(([k, [a, n]]) => `${k} ${a}/${n}`).join('  '));

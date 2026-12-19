@@ -25,7 +25,7 @@ import { extractMRZFromText, detectMRZInText, alpha3ToAlpha2 } from '@/services/
 import {
   createLivenessProvider, verifyHeadTurnLiveness,
   HeadTurnLivenessMetadataSchema,
-  SharpTamperDetector, DocumentZoneValidator, analyzeRecapture, analyzeSubstitution,
+  SharpTamperDetector, DocumentZoneValidator, extractPortrait, analyzeRecapture, analyzeSubstitution,
   createDeepfakeDetector,
   // French MRZ-merge path (Piece C, ported from the Preuvid fork, gated to
   // French documents). isFrenchIdDocument is the gate; the rest is the merge.
@@ -696,6 +696,22 @@ router.post('/back', upload.single('file'), async (req: Request, res: Response) 
       error: 'Back extraction failed',
       message: error instanceof Error ? error.message : 'Unknown error',
     });
+  }
+});
+
+// ─── POST /extract/portrait ──────────────────────────────────────
+// Cut the holder's photo out of an ID card image. clean=false keeps the printed security lines.
+router.post('/portrait', upload.single('file'), async (req: Request, res: Response) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, error: 'Image file is required (field: "file")' });
+    let faceBox: { x: number; y: number; width: number; height: number } | null = null;
+    try { faceBox = (await faceRecognitionService.detectDocumentFaceFromBuffer(req.file.buffer))?.boundingBox ?? null; } catch { /* layout fallback */ }
+    const out = await extractPortrait(req.file.buffer, { faceBox, clean: req.body?.clean !== 'false' });
+    if (!out) return res.status(422).json({ success: false, error: 'No portrait found: no face detected and the image is not a flat card crop' });
+    res.json({ success: true, result: { image_base64: out.image.toString('base64'), mime: 'image/png', box: out.box, cleaned: out.cleaned, source: out.source } });
+  } catch (error) {
+    logger.error('Portrait extraction failed', { error: error instanceof Error ? error.message : String(error) });
+    res.status(500).json({ success: false, error: 'Portrait extraction failed' });
   }
 });
 

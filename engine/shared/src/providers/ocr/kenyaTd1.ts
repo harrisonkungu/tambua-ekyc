@@ -17,6 +17,8 @@
  *   line 3: SURNAME<<GIVEN<NAMES<<<<
  */
 
+import { repairNameLine } from './mrzNameRepair.js';
+
 export type TdCheck = 'verified' | 'failed' | 'unchecked';
 
 export interface KenyaBackMrz {
@@ -57,6 +59,12 @@ function isoDate(yymmdd: string, kind: 'birth' | 'expiry'): string | null {
   const d = new Date(Date.UTC(year, mm - 1, dd));
   if (d.getUTCFullYear() !== year || d.getUTCMonth() !== mm - 1 || d.getUTCDate() !== dd) return null;
   return `${year}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+}
+
+/** Chevron-repaired readings first (K/C/S/Z read for `<` undone), then the raw ones. */
+function withRepairs(readings: string[]): string[] {
+  const repaired = readings.map(r => repairNameLine(r).line);
+  return [...new Set([...repaired, ...readings])].slice(0, 12);
 }
 
 const HEADER_WORDS = /REPUBLIC|KENYA|IDENTITY|NATIONAL|KITAMBULISHO|JAMHURI|TAIFA|SIGNATURE|HOLDER|DISTRICT|DIVISION|LOCATION/;
@@ -158,9 +166,9 @@ export function readKenyaTd1(rawText: string | null | undefined): KenyaBackMrz |
     expiry_date: isoDate(expRaw, 'expiry'),
     expiry_check: chk(expOk),
     nationality: 'KEN',
-    name_line: nameLine,
-    name_candidates: [...new Set([...(nameLine ? [nameLine] : []), ...nameLineReadings(lines, [line1Idx, line2Idx], line2Idx, false)])].slice(0, 8),
-    lines: [line1Idx >= 0 ? lines[line1Idx] : '', lines[line2Idx], nameLine ?? ''].filter(Boolean),
+    name_line: nameLine ? repairNameLine(nameLine).line : null,
+    name_candidates: withRepairs([...new Set([...(nameLine ? [nameLine] : []), ...nameLineReadings(lines, [line1Idx, line2Idx], line2Idx, false)])].slice(0, 8)),
+    lines: [line1Idx >= 0 ? lines[line1Idx] : '', lines[line2Idx], nameLine ? repairNameLine(nameLine).line : ''].filter(Boolean),
     valid: dobOk && expOk,
   };
 }
@@ -328,7 +336,7 @@ export function readKenyaLegacyMrz(rawText: string | null | undefined): KenyaLeg
 
   // Line 3: letters (a digit zero inside a name is an O), after line 2, not a printed header.
   const nameCandidates = nameLineReadings(lines, [line1Idx, line2Idx], line2Idx, true);
-  const nameLine = nameCandidates[0] ?? null;
+  const nameLine = nameCandidates[0] ? repairNameLine(nameCandidates[0]).line : null;
 
   const chk = (ok: boolean): TdCheck => (ok ? 'verified' : 'failed');
   return {
@@ -341,7 +349,7 @@ export function readKenyaLegacyMrz(rawText: string | null | undefined): KenyaLeg
     date_of_issue: isoDate(issRaw, 'birth'),   // an issue date is in the past, like a birth date
     issue_check: chk(issOk),
     name_line: nameLine,
-    name_candidates: nameCandidates,
+    name_candidates: withRepairs(nameCandidates),
     lines: [line1Idx >= 0 ? lines[line1Idx] : '', lines[line2Idx], nameLine ?? ''].filter(Boolean),
     valid: dobOk && issOk,
   };

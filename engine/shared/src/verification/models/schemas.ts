@@ -184,6 +184,13 @@ export const CrossValidationResultSchema = z.object({
   document_expired: z.boolean(),
   verdict: z.enum(['PASS', 'REVIEW', 'REJECT']),
   dl_format_validation: DlFormatValidationSchema.optional(),
+  /** Front vs MRZ per field (Kenyan cards): which printed values were corrected from the zone. */
+  reconciliation: z.array(z.object({
+    field: z.string(),
+    action: z.string(),
+    resolved: z.string(),
+    distance: z.number().nullable(),
+  })).optional(),
   address_validation: AddressValidationSchema.optional(),
 });
 

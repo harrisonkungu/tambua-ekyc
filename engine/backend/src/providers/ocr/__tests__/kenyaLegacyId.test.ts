@@ -198,7 +198,8 @@ describe('older Kenyan ID: a damaged name line', () => {
 
   it('keeps a long, noisy but correct reading of the name line', () => {
     const b = withName(GARBLED, NOISY_GOOD);
-    expect(b.qr_payload.mrz_name_candidates.split('|').length).toBe(2);
+    // the raw readings plus their chevron-repaired versions
+    expect(b.qr_payload.mrz_name_candidates.split('|').length).toBeGreaterThanOrEqual(2);
     expect(crossValidate(frontOk(), asBack(b)).verdict).toBe('PASS');
   });
 

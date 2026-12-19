@@ -120,3 +120,9 @@ export type { KenyaBackMrz, KenyaLegacyBackMrz } from './providers/ocr/kenyaTd1.
 export * from './verification/fraudPolicy.js';
 export { analyzeRecapture, analyzeSubstitution, spectralPeakProminence, ramp } from './providers/tampering/RecaptureDetector.js';
 export type { RiskReport, FaceBox } from './providers/tampering/RecaptureDetector.js';
+export { extractPortrait, suppressSecurityLines, closeChannel, portraitBoxFromFace } from './providers/image/portraitExtractor.js';
+export type { PortraitResult, PortraitBox } from './providers/image/portraitExtractor.js';
+export { repairNameLine, printedNameTokens } from './providers/ocr/mrzNameRepair.js';
+export type { NameRepairResult } from './providers/ocr/mrzNameRepair.js';
+export { reconcileWithMrz } from './providers/ocr/mrzReconcile.js';
+export type { ReconcileEntry, ReconcileAction } from './providers/ocr/mrzReconcile.js';

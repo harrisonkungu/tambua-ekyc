@@ -48,7 +48,10 @@ describe('readKenyaTd1', () => {
     expect(r.document_number).toBe(NUM);
     expect(r.document_number_check).toBe('verified');
     expect(r.valid).toBe(true);
-    expect(r.name_line).toBe(d[2]);
+    // The damaged chevron tail (KKKK..ZZ) is repaired to `<`; the SK / K inside the name are
+    // ambiguous without the printed name and stay as read (the cross-validator repairs those).
+    expect(r.name_line).toBe(d[2].replace(/K{2,}.*$/, m => '<'.repeat(m.length)));
+    expect(r.name_candidates).toContain(d[2]);   // the raw reading is still kept
   });
 
   it('finds the right number length when padding is dropped for 7- and 9-digit numbers', () => {

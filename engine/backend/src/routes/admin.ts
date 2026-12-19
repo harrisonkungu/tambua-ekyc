@@ -6,6 +6,7 @@ import { validate } from '@/middleware/validate.js';
 import { VerificationService } from '@/services/verification.js';
 import { WebhookService } from '@/services/webhook.js';
 import { StorageService } from '@/services/storage.js';
+import { extractPortrait, isEngineEnabled } from '@/services/engineClient.js';
 import { supabase } from '@/config/database.js';
 import { logger } from '@/utils/logger.js';
 import { buildDecisionExplanation } from '@/verification/decisionExplanation.js';
@@ -206,6 +207,19 @@ router.get('/verification/:id',
       try { selfieUrl = await storageService.getFileUrl(verification.selfie.file_path, 3600); } catch { /* skip */ }
     }
 
+    // The holder's photo from the front of the ID, security lines suppressed, for the reviewer to
+    // compare with the live capture. Built on demand and returned inline: no extra copy of a face
+    // image is stored. Any failure just leaves it out.
+    let portraitDataUrl: string | null = null;
+    const frontDocRow = (allDocuments || []).find((d: any) => d.file_path && !d.is_back_of_id);
+    if (frontDocRow && isEngineEnabled()) {
+      try {
+        const bytes = await storageService.downloadFile(frontDocRow.file_path);
+        const p = await extractPortrait(bytes);
+        portraitDataUrl = `data:${p.mime};base64,${p.image_base64}`;
+      } catch { /* no portrait available */ }
+    }
+
     // Legacy single document_url for backward compat
     const documentUrl = documentUrls.length > 0 ? documentUrls[0].url : null;
 
@@ -313,6 +327,8 @@ router.get('/verification/:id',
         ...verification,
         document_url: documentUrl,
         selfie_url: selfieUrl,
+        id_portrait_url: portraitDataUrl,
+        face_match_score: ctx.face_match?.similarity_score ?? null,
         documents: documentUrls,
         extracted,
         explanation,

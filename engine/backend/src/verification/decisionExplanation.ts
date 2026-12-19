@@ -180,7 +180,7 @@ export function buildDecisionExplanation(input: {
   const fm = state.face_match as Json | null;
   if (fm) {
     if (fm.skipped_reason) {
-      add({ code: 'FACE_MATCH_SKIPPED', severity: 'review', stage: 'face_match', message: `Face match was skipped: ${fm.skipped_reason}.` });
+      add({ code: 'FACE_MATCH_SKIPPED', severity: 'review', stage: 'face_match', message: `Automatic face match did not decide this case${typeof fm.similarity_score === 'number' ? ` (score ${pct(fm.similarity_score)}; a score on an ID-card photo cannot tell two people apart)` : ''}: ${fm.skipped_reason}.` });
     } else if (!fm.passed) {
       const noDocFace = front && !(front.face_confidence > 0);
       add({ code: 'FACE_MATCH_FAILED', severity: 'review', stage: 'face_match',

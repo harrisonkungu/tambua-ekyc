@@ -9,7 +9,7 @@
 import type { FrontExtractionResult, BackExtractionResult, CrossValidationResult } from '@idswyft/shared';
 import { FIELD_WEIGHTS, THRESHOLD_PASS, THRESHOLD_REVIEW } from './config.js';
 import { compareIdNumber, compareName, compareDate, compareNationality, compareAddress } from './comparators.js';
-import { compareMrzNameLine } from '@idswyft/shared';
+import { compareMrzNameLine, repairNameLine, reconcileWithMrz } from '@idswyft/shared';
 import { normalizeDate } from './normalizers.js';
 import { validateDlNumber } from './dlNumberValidator.js';
 import type { DlValidationResult } from './dlNumberValidator.js';
@@ -169,7 +169,8 @@ export function crossValidate(
     // Critical fields MUST be present on both sides — missing = failure
     const comparator = COMPARATORS[field];
     const score = useMrzName
-      ? Math.max(...[...new Set([backValue, ...mrzNameReadings])].map(r => compareMrzNameLine(frontValue, r)))
+      // each reading is also repaired with the printed name in hand (chevrons read as K/C/S/Z)
+      ? Math.max(...[...new Set([backValue, ...mrzNameReadings])].flatMap(r => [r, repairNameLine(r, frontValue).line]).map(r => compareMrzNameLine(frontValue, r)))
       : comparator ? comparator(frontValue, backValue) : 0;
     const passed = score >= config.passThreshold;
     const partial = useMrzName && !passed && score >= PARTIAL_NAME_FLOOR;
@@ -294,5 +295,10 @@ export function crossValidate(
     verdict,
     dl_format_validation: dlValidation.verdict !== 'SKIP' ? dlValidation : undefined,
     address_validation: addressValidation,
+    // Kenyan cards: say which printed values the MRZ corrects. This never changes the verdict.
+    reconciliation: isKenyaTd1Back
+      ? reconcileWithMrz(frontOcr, backPayload as Record<string, unknown>,
+          backPayload.document_variant === 'KE_GEN2' ? ['id_number'] : [])
+      : undefined,
   };
 }

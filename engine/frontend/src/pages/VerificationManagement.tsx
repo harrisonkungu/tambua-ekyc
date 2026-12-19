@@ -86,6 +86,8 @@ interface VerificationDetail {
   failure_reason?: string
   document_url: string | null
   selfie_url: string | null
+  id_portrait_url?: string | null
+  face_match_score?: number | null
   documents: DocumentInfo[]
   extracted?: {
     front: Record<string, unknown> | null
@@ -788,6 +790,26 @@ export function VerificationManagement() {
                                   </div>
                                 </div>
                               ))}
+
+                              {/* The ID portrait, cleaned, to compare with the live capture */}
+                              {detail.id_portrait_url && (
+                                <div style={{ background: C.codeBg, border: `1px solid ${C.border}`, overflow: 'hidden' }}>
+                                  <a href={detail.id_portrait_url} target="_blank" rel="noreferrer" title="Open full size">
+                                    <img
+                                      src={detail.id_portrait_url}
+                                      alt="ID portrait"
+                                      style={{ width: '100%', height: 200, objectFit: 'contain', display: 'block', background: '#000' }}
+                                    />
+                                  </a>
+                                  <div style={{ padding: '8px 10px' }}>
+                                    <div style={{ color: C.text, fontSize: 12, fontWeight: 600 }}>ID portrait</div>
+                                    <div style={{ color: C.dim, fontSize: 10, marginTop: 2 }}>
+                                      cut from the front, security lines removed. Compare with the live capture.
+                                      {typeof detail.face_match_score === 'number' && ` Automatic score ${Math.round(detail.face_match_score * 100)}% (not reliable on ID photos).`}
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
 
                               {/* Selfie */}
                               {detail.selfie_url && (
